@@ -119,16 +119,24 @@ def modes(row):
         out |= MODES["angle"]
     if "voltage_recovery" in text:
         out |= MODES["voltage_recovery"]
-    if "frequency:" in text:
+    # a check's name starts each reason: "frequency: ..." is the frequency check, while
+    # "ride_through:..._frequency: ..." is a ride-through exposure
+    if "frequency" in _names(text):
         out |= MODES["frequency"]
     if row["resolution"] == "confirmed":            # modes of the milder fault only
         tail = text.split("already RISKY:", 1)[-1] if "already RISKY" in text else ""
+        names = _names(tail)
         out = 0
         for k, bit in MODES.items():
             key = "angle_separation" if k == "angle" else k
-            if key in tail:
+            if key in names:
                 out |= bit
     return out
+
+
+def _names(text):
+    """The check names that start the parts of a reasons text."""
+    return {part.strip().split(":", 1)[0] for part in text.split(" | ")}
 
 
 def code(row):

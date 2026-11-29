@@ -27,6 +27,9 @@ from .report import LAYOUT_NOTES, LIMITS, RISK_RAMP, network_layout, normalize_r
 PULSE_SHARE = 0.6
 #: Unknown-outcome share at which a fault bus counts as solver-hard (as in model.py).
 SOLVER_HARD_SHARE = 0.2
+#: Fewest faults at a bus before the dashboard calls it solver-hard (a share of one or two
+#: runs says nothing about the bus).
+SOLVER_HARD_MIN_FAULTS = 10
 
 _RT = re.compile(r"ride_through:[^:|]+: (?P<ibr>.+?) \(bus (?P<bus>\d+)\) (?P<q>voltage|frequency) in "
                  r"(?P<band>[\[(][^,]+, [^\])]+[\])]) for (?P<t>[\d.]+) s > (?P<lim>[\d.]+) s")
@@ -52,16 +55,13 @@ def failure_modes(reasons: str, resolution: str = "") -> str:
     txt = str(reasons or "")
     if resolution == "confirmed" or "already RISKY:" in txt:
         txt = txt.split("already RISKY:", 1)[-1] if "already RISKY:" in txt else ""
-    out = ""
-    if "angle_separation" in txt:
-        out += "a"
-    if "voltage_recovery" in txt:
-        out += "v"
-    if "ride_through" in txt:
-        out += "r"
-    if "frequency:" in txt or "frequency_" in txt:
-        out += "f"
-    return out
+    # Each reason starts with its check's name ("frequency: ...", "ride_through:..."), so
+    # match names at the start of a part: a ride-through exposure in the frequency
+    # envelope ("ride_through:..._frequency: ...") is ride-through, not frequency.
+    names = {part.strip().split(":", 1)[0] for part in txt.split(" | ")}
+    return "".join(letter for name, letter in (("angle_separation", "a"), ("voltage_recovery", "v"),
+                                               ("ride_through", "r"), ("frequency", "f"))
+                   if name in names)
 
 
 def band_name(band: str, quantity: str = "voltage") -> str:
@@ -165,6 +165,7 @@ def dashboard_data(rows, *, case="ieee39", dyr=None, title="", criteria_source="
         "has_traces": sorted(traces or {}),
         "has_eac": any(bool((traces[k].get("eac") or {}).get("ok")) for k in (traces or {})),
         "ramp": list(RISK_RAMP), "pulse": PULSE_SHARE, "hard": SOLVER_HARD_SHARE,
+        "hard_min": SOLVER_HARD_MIN_FAULTS,
     }
 
 
@@ -832,9 +833,10 @@ function busStats() {
   _bs = Object.keys(m).map(function (k) { return m[k]; });
   return _bs;
 }
-var ALLU = {};  // unknown-outcome share per fault bus over ALL rows (solver-hard)
+var ALLU = {}, ALLN = {};  // unknown-outcome share and number of faults per bus, over ALL rows
 (function () { var c = {}; R.forEach(function (r) { if (r[BUS] === null) return; var s = c[r[BUS]] = c[r[BUS]] || [0, 0]; s[0]++; if (r[CLS] === 'U' || /^(timeout|error)/.test(r[ST])) s[1]++; });
-  Object.keys(c).forEach(function (b) { ALLU[b] = c[b][1] / c[b][0]; }); })();
+  Object.keys(c).forEach(function (b) { ALLU[b] = c[b][1] / c[b][0]; ALLN[b] = c[b][0]; }); })();
+function isHard(b) { return ALLU[b] !== undefined && ALLU[b] >= D.hard && ALLN[b] >= D.hard_min; }
 function measure(s, how) {
   if (!s.n) return null;
   if (how === 'risky') return s.R / s.n;
@@ -956,7 +958,7 @@ function initMapSelect(key) {
 function busHTML(b) {
   var s = busStats().filter(function (x) { return x.b === b; })[0];
   if (!s) return '<p class="note">Select a bus.</p>';
-  var hard = ALLU[b] !== undefined && ALLU[b] >= D.hard;
+  var hard = isHard(b);
   var kind = GEN[b] ? '<span class="tag P">generator bus</span>' : '';
   if (IBRHV[b]) kind += ' <span class="tag O">IBR high side</span>';
   if (hard) kind += ' <span class="tag U">solver-hard</span>';
@@ -969,7 +971,7 @@ function busHTML(b) {
   if (ex.length) h += '<ul>' + ex.map(function (i) { var r = R[i];
     return '<li><span class="tag ' + r[CLS] + '">' + NAME[r[CLS]] + '</span> ' + scLink(r[ID]) + ' · ' + cyc(i) + ' · ' + (r[IBRS] ? r[NIBR] + ' IBR' + (r[NIBR] === 1 ? '' : 's') : 'no IBRs') +
       (r[MODES] ? ' · ' + r[MODES].split('').map(function (m) { return MODEN[m].toLowerCase(); }).join(', ') : '') + '</li>'; }).join('') + '</ul>';
-  if (hard) h += '<p class="note">Solver-hard: at least ' + Math.round(D.hard * 100) + '% of all faults here had an unknown outcome, so <code>screen</code> always simulates this bus.</p>';
+  if (hard) h += '<p class="note">Solver-hard: at least ' + Math.round(D.hard * 100) + '% of the faults here in this file had an unknown outcome. Trained on a dataset like this, <code>screen</code> always simulates such a bus.</p>';
   return h;
 }
 function cyc(i) { var c = cycles[i]; return c === null ? '' : (Math.round(c * 10) / 10) + ' cycles'; }
@@ -1188,7 +1190,7 @@ function modelView() {
     }
     h += '</div>';
   }
-  var hard = Object.keys(ALLU).filter(function (b) { return ALLU[b] >= D.hard; }).sort(function (a, b) { return a - b; });
+  var hard = Object.keys(ALLU).filter(isHard).sort(function (a, b) { return a - b; });
   if (hard.length && !hasP) h += '<div class="card"><h3>Solver-hard fault buses</h3><p>' + hard.map(function (b) { return 'bus ' + b + ' (' + Math.round(ALLU[b] * 100) + '% unknown)'; }).join(', ') +
     '</p><p class="note">At these fault locations ANDES often cannot solve the bolted fault. The screen always simulates them, because solver failure cannot be predicted from the pre-fault features.</p></div>';
   if (D.card) h += '<div class="card"><h3>Model card (ML screening model)</h3><pre class="md">' + esc(D.card) + '</pre></div>';

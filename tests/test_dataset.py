@@ -58,3 +58,34 @@ def test_data_card_handles_a_timed_out_row(tmp_path):
     assert "with ANDES 2.0.0." in card
     assert "Scenarios by number of IBRs: 0: 1, 1: 1, 2: 1" in card
     assert "known outcome): 1; unknown outcome (unresolved failures, timeouts, errors): 2" in card
+
+
+def test_resume_keeps_the_columns_of_an_older_progress_file(tmp_path):
+    # progress.csv started by another version (no rt_ratio_max column): appended rows
+    # must stay aligned with its header.
+    import csv as _csv
+
+    from ibr_faultscreen.dataset import _append, _fields
+    old = [f for f in _fields() if f != "rt_ratio_max"]
+    prog = tmp_path / "progress.csv"
+    _append(prog, {"scenario_id": "A", "reasons": "first"}, old)
+    # what run_dataset now does on resume: reuse the file's own header
+    with open(prog, newline="", encoding="utf-8") as fh:
+        header = _csv.DictReader(fh).fieldnames
+    _append(prog, {"scenario_id": "B", "reasons": "second", "rt_ratio_max": 0.5}, header)
+    with open(prog, newline="", encoding="utf-8") as fh:
+        rows = list(_csv.DictReader(fh))
+    assert [r["reasons"] for r in rows] == ["first", "second"]
+
+
+def test_resume_notes_a_different_version(tmp_path):
+    from ibr_faultscreen.criteria import default_criteria
+    from ibr_faultscreen.dataset import _append, _fields, run_dataset
+    from ibr_faultscreen.scenario import FaultSpec, Scenario
+    old = [f for f in _fields() if f != "rt_ratio_max"]
+    _append(tmp_path / "progress.csv", {"scenario_id": "A", "status": "completed",
+                                        "label": "OK", "risky": 0}, old)
+    said = []
+    run_dataset([Scenario("A", fault=FaultSpec(16, clear_time=0.1))], default_criteria(),
+                tmp_path, progress=said.append)
+    assert any("different IBR-FaultScreen version" in s for s in said)

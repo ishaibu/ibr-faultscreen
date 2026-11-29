@@ -319,6 +319,7 @@ def cmd_screen(a):
                            case=cands[0].case if cands else "ieee39",
                            criteria_source=src, figures=figs, traces=traces,
                            model_card_md=card.read_text(encoding="utf-8") if card.exists() else None,
+                           model_eval=_read_json(Path(a.model).with_name("evaluation.json")),
                            counting=settings.ride_through_counting)
     print(f"Every RISKY verdict verified by simulation: "
           f"{'PASS' if all_risky_verified(rows) else 'FAIL'}")
@@ -333,19 +334,57 @@ def cmd_report(a):
     with open(a.dataset, newline="", encoding="utf-8") as fh:
         rows = list(csv.DictReader(fh))
     card = Path(a.model_card).read_text(encoding="utf-8") if a.model_card else None
+    crit, _counting, case = _file_context(a, rows)
     make_output_dir(Path(a.out).parent)
-    rep = build_report(rows, a.out, title=a.title, case=a.case, dyr=a.dyr,
-                       criteria_source=a.criteria_note, model_card_md=card,
+    rep = build_report(rows, a.out, title=a.title, case=case, dyr=a.dyr,
+                       criteria_source=crit, model_card_md=card,
                        dataset_note=a.note)
     print(f"Report: {rep}")
     _open(rep, a.open)
     return 0
 
 
+def _read_json(path):
+    """A JSON file's content, or None if it is missing or unreadable."""
+    import json
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _card_value(folder, key):
+    """The value of a "- key: value." line in data-card.md next to a dataset, or ""."""
+    card = Path(folder) / "data-card.md"
+    if not card.exists():
+        return ""
+    for line in card.read_text(encoding="utf-8").splitlines():
+        if line.startswith(f"- {key}:"):
+            return line.split(":", 1)[1].strip().rstrip(".")
+    return ""
+
+
+def _file_context(a, rows):
+    """(criteria text, counting, case) for report/dashboard of an existing file.
+
+    Criteria: --criteria-note, else the data card next to a dataset, else "not stated"
+    (results files do not record it). Case: --case, else the file's case column, else
+    the IEEE 39-bus case."""
+    folder = Path(a.dataset).parent
+    crit = (a.criteria_note or _card_value(folder, "Criteria file")
+            or "criteria not stated (add --criteria-note)")
+    counting = _card_value(folder, "Ride-through counting") or None
+    cases = {r.get("case") for r in rows if r.get("case")}
+    case = a.case or (cases.pop() if len(cases) == 1 else "ieee39")
+    return crit, counting, case
+
+
 def cmd_dashboard(a):
+    import html
     from .dashboard import build_dashboard
     with open(a.dataset, newline="", encoding="utf-8") as fh:
         rows = list(csv.DictReader(fh))
+    crit, counting, case = _file_context(a, rows)
     card = Path(a.model_card).read_text(encoding="utf-8") if a.model_card else None
     model_eval = None
     if a.evaluation:
@@ -356,9 +395,10 @@ def cmd_dashboard(a):
         with open(a.cct, newline="", encoding="utf-8") as fh:
             cct_rows = list(csv.DictReader(fh))
     make_output_dir(Path(a.out).parent)
-    dash = build_dashboard(rows, a.out, title=a.title, case=a.case, dyr=a.dyr,
-                           criteria_source=a.criteria_note, model_card_md=card,
-                           model_eval=model_eval, cct_rows=cct_rows, dataset_note=a.note)
+    dash = build_dashboard(rows, a.out, title=a.title, case=case, dyr=a.dyr,
+                           criteria_source=crit, model_card_md=card, counting=counting,
+                           model_eval=model_eval, cct_rows=cct_rows,
+                           dataset_note=html.escape(a.note))
     print(f"Dashboard: {dash}")
     _open(dash, a.open)
     return 0
@@ -475,7 +515,7 @@ def build_parser():
     s.add_argument("dataset")
     s.add_argument("--out", default="report_output/report.html")
     s.add_argument("--title", default="IBR-FaultScreen report")
-    s.add_argument("--case", default="ieee39")
+    s.add_argument("--case", help="network case (default: the file's case column, else ieee39)")
     s.add_argument("--dyr")
     s.add_argument("--model-card")
     s.add_argument("--criteria-note", default="")
@@ -488,7 +528,7 @@ def build_parser():
     s.add_argument("dataset")
     s.add_argument("--out", default="dashboard_output/dashboard.html")
     s.add_argument("--title", default="IBR-FaultScreen dashboard")
-    s.add_argument("--case", default="ieee39")
+    s.add_argument("--case", help="network case (default: the file's case column, else ieee39)")
     s.add_argument("--dyr")
     s.add_argument("--model-card", help="model-card.md from 'train'")
     s.add_argument("--evaluation", help="evaluation.json from 'train' (Screening model view)")
@@ -502,7 +542,12 @@ def build_parser():
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except FileNotFoundError as e:
+        # A mistyped path is the most common error: say so plainly, no traceback.
+        print(f"error: file not found: {e.filename}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

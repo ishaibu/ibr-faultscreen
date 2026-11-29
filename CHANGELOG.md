@@ -4,6 +4,35 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-11-29
+
+### Fixed
+- Dashboard: a ride-through exposure in the frequency envelope was also counted
+  as a frequency failure. Failure modes are now read from the name that starts
+  each reason. The demo data had no such case, so its counts are unchanged. The
+  same fix in the demo's explorer-data builder.
+- Dashboard: a fault bus is called solver-hard only when it has at least 10
+  faults in the file (one unresolved run no longer marks a bus solver-hard), and
+  the wording no longer says `screen` will simulate it.
+- `dataset`: resuming a `progress.csv` started by a different version kept the
+  new column order under the old header, shifting the columns of the new rows.
+  It now resumes with the file's own columns and prints a note.
+- `dashboard` and `report` with a mistyped file name print
+  `error: file not found: …` instead of a Python traceback.
+- `dashboard --note` text is shown as text, not as HTML.
+
+### Changed
+- `dashboard` and `report` of an existing file: the criteria come from
+  `--criteria-note`, else from `data-card.md` next to a dataset, else read
+  "criteria not stated (add --criteria-note)" instead of "not recorded". The
+  network comes from `--case`, else the file's `case` column, else IEEE 39-bus.
+- `screen`: the dashboard's ML screening model view now includes the evaluation
+  (recall, precision, AUC, AP, study effort) from `evaluation.json` next to the
+  model.
+- GitHub workflows run on `ubuntu-24.04` instead of `ubuntu-latest`.
+- README: Python and License badges link to PyPI and the license; a note on
+  weak grids and the REGC_A model.
+
 ## [0.3.0] - 2026-11-15
 
 ### Added

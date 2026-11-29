@@ -28,7 +28,7 @@ RISKY faults grows from 16% with no IBRs to 52% with four. <a href="https://isha
 > interconnection study. RMS positive-sequence simulation (ANDES), generic WECC IBR models,
 > balanced faults.
 
-Version 0.3.0. Author: Shaibu Ibrahim, P.E. License: GPL-3.0-or-later.
+Version 0.3.1. Author: Shaibu Ibrahim, P.E. License: GPL-3.0-or-later.
 
 ## Try it
 
@@ -241,6 +241,14 @@ profiles live in `src/ibr_faultscreen/data/ibr_profiles.yaml`:
 in the WECC MVWG Solar PV Plant Modeling and Validation Guideline, 2019). Neither
 represents a specific plant. Choose one per IBR in a scenario file
 (`{gen: 2, profile: wecc_mvwg_2019}`) or for a whole dataset (`--ibr-profile`).
+
+**Weak grids.** REGC_A (REGCA1 here) is a current-source model. WECC lists it as approved but
+not suitable where the short-circuit ratio (SCR) at the point of interconnection is about 2 to
+3 or less; its voltage-source successor REGC_B suits weak grids better
+([WECC model summary](https://www.wecc.org/sites/default/files/documents/meeting/2024/Summary%20of%202nd%20Generation%20Generic%20RES%20Models%20%20Rev5.pdf)).
+ANDES 2.0.0 does not include REGC_B. In the demo dataset many scenarios are in that range (of
+the 4,011 with an IBR, 68% have a lowest SCR below 3 by the tool's conservative estimate), so
+treat weak-grid results with extra care.
 
 ## Honest handling of solver failures
 

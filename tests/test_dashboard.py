@@ -95,3 +95,44 @@ def test_trajectory_player_adapted():
     from ibr_faultscreen.dashboard import _traj_js
     js = _traj_js()
     assert "eacroot" in js and "trRedraw" in js and "min-width: 1500px" in js
+
+
+def test_frequency_envelope_exposure_is_ride_through_not_frequency():
+    rt_f = ("ride_through:PRC-029-1_Table3_frequency: GENROU_2 (bus 6) frequency in "
+            "(61.8, 99.0) for 0.2 s > 0 s (cumulative over 600 s)")
+    assert failure_modes(rt_f) == "r"
+    assert failure_modes("frequency: max 61.4 Hz > 61 Hz | " + rt_f) == "rf"
+
+
+def test_solver_hard_needs_enough_faults(tmp_path):
+    # one unresolved fault at a bus is 100% unknown, but not evidence of a solver-hard bus
+    html = build_dashboard(ROWS, tmp_path / "d.html").read_text(encoding="utf-8")
+    assert "hard_min" in html and "function isHard" in html
+
+
+def test_cli_dashboard_reads_data_card_and_case(tmp_path, capsys):
+    import csv
+    rows = [dict(r, case="ieee39") for r in ROWS]
+    src = tmp_path / "dataset.csv"
+    with open(src, "w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=list(dict.fromkeys(k for r in rows for k in r)))
+        w.writeheader()
+        w.writerows(rows)
+    (tmp_path / "data-card.md").write_text("# Data card\n\n- Criteria file: my_criteria.yaml.\n"
+                                           "- Ride-through counting: nested\n", encoding="utf-8")
+    out = tmp_path / "o.html"
+    assert main(["dashboard", str(src), "--out", str(out), "--note", "<b>x</b>"]) == 0
+    data = json.loads(re.search(r'<script id="dashdata" type="application/json">(.*?)</script>',
+                                out.read_text(encoding="utf-8"), re.S).group(1))
+    assert data["criteria"] == "my_criteria.yaml" and data["counting"] == "nested"
+    assert data["note"] == "&lt;b&gt;x&lt;/b&gt;"                      # user text is escaped
+    (tmp_path / "data-card.md").unlink()
+    assert main(["dashboard", str(src), "--out", str(out)]) == 0
+    data = json.loads(re.search(r'<script id="dashdata" type="application/json">(.*?)</script>',
+                                out.read_text(encoding="utf-8"), re.S).group(1))
+    assert data["criteria"].startswith("criteria not stated")
+
+
+def test_cli_missing_file_is_a_clear_error(tmp_path, capsys):
+    assert main(["dashboard", str(tmp_path / "nope.csv")]) == 2
+    assert "file not found" in capsys.readouterr().err

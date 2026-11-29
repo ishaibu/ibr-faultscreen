@@ -207,7 +207,15 @@ def run_dataset(scenarios: list[Scenario], settings: CriteriaSettings, out_dir,
     done = set()
     if prog.exists():
         with open(prog, newline="", encoding="utf-8") as fh:
-            done = {r["scenario_id"] for r in csv.DictReader(fh)}
+            reader = csv.DictReader(fh)
+            done = {r["scenario_id"] for r in reader}
+            old = reader.fieldnames or []
+        if old and old != fields:
+            # progress.csv was started by another version: keep its columns, so the
+            # rows stay aligned (columns it does not have are left out).
+            progress("Note: progress.csv was started by a different IBR-FaultScreen version; "
+                     "resuming with its columns. For a consistent dataset, start a new --out folder.")
+            fields = list(old)
     todo = [s for s in scenarios if s.scenario_id not in done]
     n_skip = len(scenarios) - len(todo)
     if n_skip:
