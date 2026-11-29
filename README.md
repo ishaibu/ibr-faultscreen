@@ -290,7 +290,7 @@ IEEE 39-bus case is enough. See `CONTRIBUTING.md`.
 If you use IBR-FaultScreen, please cite the software, and the dataset if you use it:
 
 > Ibrahim, S. (2026). *IBR-FaultScreen: fault-scenario screening for grids with
-> inverter-based resources* (Version 0.2.0) [Computer software]. Zenodo.
+> inverter-based resources* (Version 0.3.1) [Computer software]. Zenodo.
 > https://doi.org/10.5281/zenodo.23290219
 
 > Ibrahim, S. (2026). *IBR-FaultScreen fault-screening datasets: 5,000 sampled and 37,120
