@@ -37,7 +37,7 @@ CSS = """
 .xmap .ring { fill:none; stroke:var(--teal-d); stroke-width:2; opacity:0; }
 .xmap .sel { fill:none; stroke:#1d1d1b; stroke-width:3; }
 .xmap .bolt { fill:#1d1d1b; pointer-events:none; }
-.xmap text { font:700 10.5px "DM Sans", system-ui, sans-serif; text-anchor:middle; pointer-events:none; fill:#1d1d1b; }
+.xmap text { font:700 10.5px system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; text-anchor:middle; pointer-events:none; fill:#1d1d1b; }
 .xmap text.w { fill:#fff; }
 .xmap .g { cursor:pointer; }
 .xmap .g.slack { cursor:not-allowed; }

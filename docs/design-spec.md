@@ -404,9 +404,13 @@ bus coordinates when every bus has them, otherwise an automatic force-directed
 layout. The map says which, and that positions are not geographic. On phones the
 drawing is turned a quarter turn (not mirrored).
 
-The report is one self-contained HTML file in the SCR-Screen style (white
-background, black headings, teal rule; DM Sans), responsive on phones, tablets
-and desktops, with reduced-motion support.
+The report is one self-contained HTML file in the shared style of the tool suite
+(neutral grays, teal rule, system font, result colors red #d92d20, amber #dc6803,
+green #079455), with an Auto / Light / Dark switch (printing always uses light),
+responsive on phones, tablets and desktops, with reduced-motion support. Its
+trajectory player stays a light panel in both themes. Every dashboard and report
+ends with the footer line "Screening only · IBR-FaultScreen vX.Y.Z · Developed by
+Shaibu Ibrahim, P.E. · Cite: doi:… · Dataset: doi:… · GPL-3.0-or-later".
 
 ## 13. Inputs and commands
 

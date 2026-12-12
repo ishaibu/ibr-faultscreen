@@ -512,26 +512,37 @@ def build_report(rows, out_path, *, title="IBR-FaultScreen report", case="ieee39
     page = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>{_e(title)}</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&display=swap" rel="stylesheet">
+<script>try{{var t=localStorage.getItem("ibrfs-theme");if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t);}}catch(e){{}}</script>
 <style>
-:root {{ --teal:{TEAL}; --teal-d:{TEAL_DARK}; --ink:#1d1d1b; --ink2:#55544f; --line:#e6e5e0;
-        --bg:#ffffff; --soft:#f4f8f8; --card:#f6f7f7; --bad:#b8401c; --warn:#a86b00; --good:#1b7a46;
-        --halo:{RISK_RAMP[4]}; }}
+:root {{ --teal:{TEAL}; --teal-d:{TEAL_DARK}; --ink:#1d2939; --ink2:#5d6b7e; --line:#e4e7ec; --head:#101828;
+        --bg:#ffffff; --soft:#eef7f7; --card:#f8f9fb; --hover:#f8f9fb; --edge:#98a2b3; --bad:#d92d20; --warn:#dc6803; --good:#079455;
+        --badbg:#fef3f2; --warnbg:#fffaeb; --goodbg:#ecfdf3; --halo:{RISK_RAMP[4]}; }}
+/* Dark theme: chosen with the Auto/Light/Dark switch, or following the device in Auto */
+:root[data-theme=dark] {{ {_DARK_VARS} }}
+@media (prefers-color-scheme: dark) {{ :root:not([data-theme=light]) {{ {_DARK_VARS} }} }}
+:root[data-theme=light] {{ color-scheme:light; }}
+.theme {{ display:inline-flex; border:1px solid var(--line); border-radius:8px; overflow:hidden; margin-top:6px; }}
+.theme button {{ font:inherit; font-size:12.5px; padding:5px 10px; border:0; background:var(--bg); color:var(--ink); cursor:pointer; }}
+.theme button+button {{ border-left:1px solid var(--line); }}
+.theme button[aria-pressed=true] {{ background:var(--teal); color:#fff; font-weight:600; }}
+/* the trajectory player stays a light "paper" panel in both themes */
+.tcard {{ --ink:#1d1d1b; --ink2:#55544f; --line:#e6e5e0; --card:#f6f7f7; --soft:#f4f8f8; --bad:#b8401c; --good:#1b7a46;
+          background:#fff; color:#1d1d1b; color-scheme:light; }}
 * {{ box-sizing:border-box; }}
 html {{ -webkit-text-size-adjust:100%; }}
 body {{ margin:0; background:var(--bg); color:var(--ink); overflow-wrap:break-word;
-       font:15px/1.55 "DM Sans", system-ui, -apple-system, "Segoe UI", sans-serif; }}
+       font:15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; }}
 header {{ background:var(--bg); color:var(--ink); padding:30px 16px 0; }}
 header .in, main {{ max-width:1120px; margin:0 auto; }}
 header .in {{ display:flex; justify-content:space-between; align-items:flex-start; gap:16px;
              flex-wrap:wrap; padding-bottom:14px; border-bottom:3px solid var(--teal); }}
-h1 {{ margin:0 0 6px; font-size:clamp(21px, 4.5vw, 26px); font-weight:700; color:#111; letter-spacing:-.01em; }}
-h2 {{ color:#111; font-size:19px; font-weight:700; margin:0 0 10px; }}
+h1 {{ margin:0 0 6px; font-size:clamp(21px, 4.5vw, 26px); font-weight:700; color:var(--head); letter-spacing:-.01em; }}
+h2 {{ color:var(--head); font-size:19px; font-weight:700; margin:0 0 10px; }}
 header p {{ margin:2px 0; color:var(--ink2); font-size:13.5px; }}
-header .ver {{ text-align:right; color:var(--ink2); font-size:12.5px; line-height:1.6; }}
-@media (max-width:600px) {{ header .ver {{ text-align:left; }} }}
+header .ver {{ text-align:right; color:var(--ink2); font-size:12.5px; line-height:1.6; margin-left:auto; }}
+@media (max-width:600px) {{ header .ver {{ text-align:left; margin-left:0; }} }}
 main {{ padding:8px 16px 48px; }}
 section {{ margin:32px 0; animation:rise .5s ease both; scroll-margin-top:12px; }}
 .banner {{ background:var(--soft); border-left:4px solid var(--teal); padding:10px 14px; border-radius:6px; }}
@@ -541,21 +552,21 @@ section {{ margin:32px 0; animation:rise .5s ease both; scroll-margin-top:12px; 
 .kpi span {{ display:block; color:var(--ink2); font-size:11.5px; font-weight:700;
              letter-spacing:.06em; text-transform:uppercase; }}
 .kpi b {{ display:block; font-size:28px; margin-top:4px; }}
-.kpi b.bad {{ color:var(--bad); }} .kpi b.warn {{ color:#c4621a; }}
+.kpi b.bad {{ color:var(--bad); }} .kpi b.warn {{ color:var(--warn); }}
 .light {{ display:inline-flex; align-items:center; gap:8px; font-weight:700; }}
 .light i {{ width:14px; height:14px; border-radius:50%; display:inline-block; flex:none; }}
-.light.red i {{ background:var(--bad); }} .light.amber i {{ background:#e0a100; }} .light.green i {{ background:var(--good); }}
+.light.red i {{ background:var(--bad); }} .light.amber i {{ background:var(--warn); }} .light.green i {{ background:var(--good); }}
 .muted {{ color:var(--ink2); }}
 ol {{ padding-left:22px; }}
 .btn {{ display:inline-flex; align-items:center; gap:7px; background:var(--teal); color:#fff; padding:8px 15px;
         border-radius:8px; border:0; text-decoration:none; font:inherit; font-weight:700; font-size:13px; cursor:pointer; }}
 .btn:hover {{ background:var(--teal-d); }}
 .btn:focus-visible, button:focus-visible, select:focus-visible, .bus:focus-visible, summary:focus-visible, a:focus-visible {{ outline:3px solid #9fd8d9; outline-offset:2px; }}
-.btn.ghost {{ background:#fff; color:var(--teal-d); border:1px solid #bfe0e1; }}
+.btn.ghost {{ background:var(--bg); color:var(--teal-d); border:1px solid var(--line); }}
 .btn.ghost:hover {{ background:var(--soft); }}
 .btn svg {{ width:14px; height:14px; fill:currentColor; }}
 .btn .ico-pause, .btn.playing .ico-play {{ display:none; }} .btn.playing .ico-pause {{ display:inline; }}
-select {{ font:inherit; font-size:13.5px; padding:6px 8px; border-radius:6px; border:1px solid var(--line); background:#fff; color:var(--ink); }}
+select {{ font:inherit; font-size:13.5px; padding:6px 8px; border-radius:6px; border:1px solid var(--line); background:var(--bg); color:var(--ink); }}
 
 /* network map (animation as in SCR-Screen) */
 .maptext {{ max-width:760px; }}
@@ -563,13 +574,13 @@ select {{ font:inherit; font-size:13.5px; padding:6px 8px; border-radius:6px; bo
 svg.map {{ width:100%; height:auto; display:block; }}
 svg.map.tall {{ display:none; }}
 @media (max-width:640px) {{ svg.map.wide {{ display:none; }} svg.map.tall {{ display:block; max-width:440px; margin:0 auto; }} }}
-.map .edge {{ stroke:#b9b8b2; stroke-opacity:.8; stroke-width:1.6; animation:fade .6s ease both; }}
+.map .edge {{ stroke:var(--edge); stroke-opacity:.8; stroke-width:1.6; animation:fade .6s ease both; }}
 .map .edge.xf {{ stroke-dasharray:5 4; }}
-.map .node {{ stroke:#fff; stroke-width:2; transition:fill .45s ease; animation:pop .45s ease-out both;
+.map .node {{ stroke:var(--bg); stroke-width:2; transition:fill .45s ease; animation:pop .45s ease-out both;
               transform-box:fill-box; transform-origin:center; }}
 .map .node.ibr {{ stroke:var(--teal); stroke-width:3.5; }}
 .map .bus {{ cursor:pointer; outline:none; }}
-.map .bus:hover .node, .map .bus.sel .node {{ stroke:#111; }}
+.map .bus:hover .node, .map .bus.sel .node {{ stroke:var(--ink); }}
 .map .halo {{ fill:none; stroke:var(--halo); stroke-width:2.5; opacity:0; transform-box:fill-box;
               transform-origin:center; pointer-events:none; }}
 .map .bus.hot .halo {{ animation:pulse 1.8s ease-out 1.2s infinite both; }}
@@ -585,10 +596,10 @@ svg.map.tall {{ display:none; }}
 .businfo {{ font-size:13.5px; color:var(--ink2); min-height:1.5em; margin:4px 0; }}
 .legend {{ display:flex; flex-wrap:wrap; gap:6px 14px; font-size:12px; color:var(--ink2); margin-top:6px; }}
 .legend i {{ display:inline-block; width:12px; height:12px; border-radius:50%; margin-right:5px; vertical-align:-2px; }}
-.legend i.sq {{ border-radius:3px; background:#fff; border:1.5px solid #9a9993; }}
-.legend i.ring {{ background:#fff; border:3px solid var(--teal); }}
+.legend i.sq {{ border-radius:3px; background:var(--bg); border:1.5px solid var(--edge); }}
+.legend i.ring {{ background:var(--bg); border:3px solid var(--teal); }}
 p.small {{ font-size:12px; margin:6px 0 0; }}
-.legend i.xf {{ width:18px; height:0; border-radius:0; border-top:2px dashed #9a9993; vertical-align:3px; }}
+.legend i.xf {{ width:18px; height:0; border-radius:0; border-top:2px dashed var(--edge); vertical-align:3px; }}
 
 /* tables: fit the width on desktop, cards on phones; never scroll sideways */
 .tabletools {{ display:none; margin:6px 0; font-size:13.5px; }}
@@ -607,8 +618,8 @@ table.rt td.c-scenario_id {{ font-weight:700; }}
 table.rt td.c-source {{ white-space:nowrap; }}
 table.rt td.c-reasons, table.rt td.c-text {{ color:var(--ink2); min-width:160px; width:30%; }}
 table.rt tbody tr {{ transition:background .2s; }}
-table.rt tbody tr:hover {{ background:#fafaf8; }}
-.sclink {{ color:var(--teal-d); text-decoration:underline; text-decoration-color:#bfe0e1; text-underline-offset:3px; }}
+table.rt tbody tr:hover {{ background:var(--hover); }}
+.sclink {{ color:var(--teal-d); text-decoration:underline; text-decoration-color:var(--teal); text-underline-offset:3px; }}
 .chip {{ display:inline-block; background:var(--card); border-radius:6px; padding:1px 6px; margin:0 4px 3px 0;
          font-size:12px; white-space:nowrap; }}
 details summary {{ cursor:pointer; list-style:none; }}
@@ -617,8 +628,8 @@ details summary::after {{ content:" more ▾"; color:var(--teal-d); font-weight:
 details[open] summary {{ display:none; }}
 details p {{ margin:0 0 6px; }}
 .pill {{ display:inline-block; padding:2px 9px; border-radius:999px; font-size:12px; font-weight:700; white-space:nowrap; }}
-.pill.bad {{ background:#fbe3d9; color:var(--bad); }} .pill.good {{ background:#e0f2e8; color:var(--good); }}
-.pill.warn {{ background:#fff1cc; color:var(--warn); }}
+.pill.bad {{ background:var(--badbg); color:var(--bad); }} .pill.good {{ background:var(--goodbg); color:var(--good); }}
+.pill.warn {{ background:var(--warnbg); color:var(--warn); }}
 @media (max-width:960px) {{
   .tabletools {{ display:block; }}
   .tablewrap {{ border:0; max-height:none; overflow:visible; }}
@@ -642,7 +653,7 @@ details p {{ margin:0 0 6px; }}
 .hrow {{ display:grid; grid-template-columns:72px 1fr minmax(120px, auto); gap:12px; align-items:center;
          margin:7px 0; font-size:14px; }}
 .track {{ background:var(--card); border-radius:5px; height:16px; overflow:hidden; }}
-.track.empty {{ background:repeating-linear-gradient(45deg, #f4f4f2 0 6px, #fbfbfa 6px 12px); }}
+.track.empty {{ background:repeating-linear-gradient(45deg, var(--card) 0 6px, var(--bg) 6px 12px); }}
 .hbar {{ height:100%; border-radius:5px; background:{RISK_RAMP[3]}; animation:grow .8s cubic-bezier(.2,.8,.2,1) both; }}
 @media (max-width:480px) {{ .hrow {{ grid-template-columns:62px 1fr; }} .hval {{ grid-column:2; margin-top:-6px; font-size:13px; }} }}
 
@@ -688,21 +699,25 @@ details p {{ margin:0 0 6px; }}
 .figs img.on {{ display:block; animation:rise .4s ease both; }}
 pre.md {{ white-space:pre-wrap; background:var(--soft); padding:14px; border-radius:8px; font-size:12.5px; overflow-wrap:anywhere; }}
 ul.limits li {{ margin:4px 0; }}
-footer {{ color:var(--ink2); font-size:12px; max-width:1120px; margin:0 auto; padding:0 16px 30px; overflow-wrap:anywhere; }}
+footer {{ color:var(--ink2); font-size:12px; max-width:1120px; margin:0 auto; padding:12px 16px 30px; border-top:1px solid var(--line); overflow-wrap:anywhere; }}
+footer a {{ color:var(--teal-d); text-decoration:underline; text-underline-offset:2px; }}
 @keyframes fade {{ from {{ opacity:0; }} }}
 @keyframes rise {{ from {{ opacity:0; transform:translateY(8px); }} }}
 @keyframes pop {{ 0% {{ transform:scale(0); }} 70% {{ transform:scale(1.3); }} 100% {{ transform:scale(1); }} }}
 @keyframes pulse {{ 0% {{ transform:scale(1); opacity:.75; }} 100% {{ transform:scale(2.4); opacity:0; }} }}
 @keyframes grow {{ from {{ width:0; }} }}
 @media (prefers-reduced-motion: reduce) {{ *, *::before, *::after {{ animation:none !important; transition:none !important; }} }}
-@media print {{ .mapctl, .ttools, .tabletools, .tchips {{ display:none; }} * {{ animation:none !important; }}
+@media print {{ :root, :root[data-theme=dark] {{ --ink:#1d2939; --ink2:#5d6b7e; --line:#e4e7ec; --head:#101828; --bg:#fff; --soft:#eef7f7;
+  --card:#f8f9fb; --hover:#f8f9fb; --edge:#98a2b3; --bad:#d92d20; --warn:#dc6803; --good:#079455; --badbg:#fef3f2; --warnbg:#fffaeb; --goodbg:#ecfdf3; color-scheme:light; }}
+  .theme, .mapctl, .ttools, .tabletools, .tchips {{ display:none; }} * {{ animation:none !important; }}
   .tablewrap {{ max-height:none; overflow:visible; }} }}
 </style></head>
 <body>
 <header><div class="in">
 <div><h1>{_e(title)}</h1>
 <p>Case: {_e(case)} · {n} scenarios · Criteria: {_e(criteria_source or 'not recorded')}</p></div>
-<div class="ver">IBR-FaultScreen v{_e(ibr_faultscreen.__version__)}<br>{date.today().isoformat()}</div>
+<div class="ver">IBR-FaultScreen v{_e(ibr_faultscreen.__version__)}<br>{date.today().isoformat()}<br>
+<span class="theme" role="group" aria-label="Color theme"><button type="button" data-theme="auto" title="Follow the device setting">Auto</button><button type="button" data-theme="light">Light</button><button type="button" data-theme="dark">Dark</button></span></div>
 </div></header>
 <main>
 <section>
@@ -746,7 +761,7 @@ not replace an interconnection study. {_e(dataset_note)}</p>
 {mc_html}
 <section><h2>Limits</h2><ul class="limits">{''.join(f'<li>{_e(x)}</li>' for x in LIMITS)}</ul></section>
 </main>
-<footer>Generated by IBR-FaultScreen (GPL-3.0-or-later) · https://github.com/ishaibu/ibr-faultscreen</footer>
+<footer>{footer_line()}</footer>
 <script>
 {_JS.replace("__RAMP__", json.dumps(list(RISK_RAMP))).replace("__NONE__", NO_DATA).replace("__HALO__", str(HALO_SHARE))}
 </script>
@@ -755,7 +770,33 @@ not replace an interconnection study. {_e(dataset_note)}</p>
     return Path(out_path)
 
 
+_DARK_VARS = ("--ink:#f2f4f7; --ink2:#a4b0c0; --line:#344054; --head:#ffffff; --bg:#101828; --soft:#13262b; "
+              "--card:#1d2939; --hover:#1d2939; --edge:#667085; --bad:#f97066; --warn:#fdb022; --good:#47cd89; "
+              "--badbg:#3b1512; --warnbg:#3a2508; --goodbg:#0b3321; color-scheme:dark;")
+
+
+def footer_line(version=None):
+    """The one-line footer every report and dashboard carries (HTML)."""
+    import ibr_faultscreen
+    v = version or ibr_faultscreen.__version__
+    def doi(d):
+        return f'<a href="https://doi.org/{_e(d)}">doi:{_e(d)}</a>'
+    return (f"Screening only · IBR-FaultScreen v{_e(v)} · Developed by {_e(ibr_faultscreen.AUTHOR)} · "
+            f"Cite: {doi(ibr_faultscreen.SOFTWARE_DOI)} · Dataset: {doi(ibr_faultscreen.DATASET_DOI)} · "
+            f"{_e(ibr_faultscreen.LICENSE)} · "
+            f'<a href="{_e(ibr_faultscreen.REPO_URL)}">{_e(ibr_faultscreen.REPO_URL.replace("https://", ""))}</a>')
+
+
 _JS = r"""
+(function () {
+  function setTheme(t, save) {
+    if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t); else document.documentElement.removeAttribute('data-theme');
+    document.querySelectorAll('.theme button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.theme === t)); });
+    if (save) { try { if (t === 'auto') localStorage.removeItem('ibrfs-theme'); else localStorage.setItem('ibrfs-theme', t); } catch (e) {} }
+  }
+  var t = 'auto'; try { t = localStorage.getItem('ibrfs-theme') || 'auto'; } catch (e) {} setTheme(t, false);
+  document.querySelectorAll('.theme button').forEach(function (b) { b.onclick = function () { setTheme(b.dataset.theme, true); }; });
+})();
 (function () {
   'use strict';
   var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;

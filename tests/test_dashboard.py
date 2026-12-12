@@ -136,3 +136,33 @@ def test_cli_dashboard_reads_data_card_and_case(tmp_path, capsys):
 def test_cli_missing_file_is_a_clear_error(tmp_path, capsys):
     assert main(["dashboard", str(tmp_path / "nope.csv")]) == 2
     assert "file not found" in capsys.readouterr().err
+
+
+def test_footer_theme_switch_and_settings_chips(tmp_path):
+    import ibr_faultscreen
+    out = build_dashboard(ROWS, tmp_path / "d.html", criteria_source="test criteria", counting="per_band")
+    page = out.read_text("utf-8")
+    d = dashboard_data(ROWS, criteria_source="test criteria", counting="per_band")
+    assert d["doi"] == ibr_faultscreen.SOFTWARE_DOI and d["dataset_doi"] == ibr_faultscreen.DATASET_DOI
+    assert d["author"] == "Shaibu Ibrahim, P.E." and d["license"] == "GPL-3.0-or-later"
+    # footer wording (built in the page script) and DOI links
+    assert "'Screening only · IBR-FaultScreen v'" in page and "https://doi.org/" in page
+    # Auto / Light / Dark switch, remembered in the browser, dark theme by attribute or device
+    for t in ("auto", "light", "dark"):
+        assert f'data-theme="{t}"' in page
+    assert "ibrfs-theme" in page and ":root[data-theme=dark]" in page
+    assert ":root:not([data-theme=light])" in page
+    # shared result colors of the tool suite
+    for c in ("#d92d20", "#dc6803", "#079455"):
+        assert c in page
+    assert 'id="setchips"' in page and "Find bus" in page
+
+
+def test_report_footer_and_theme(tmp_path):
+    from ibr_faultscreen.report import build_report, footer_line
+    f = footer_line("9.9.9")
+    assert f.startswith("Screening only · IBR-FaultScreen v9.9.9 · Developed by Shaibu Ibrahim, P.E. · Cite: ")
+    assert 'href="https://doi.org/10.5281/zenodo.23290219"' in f
+    assert 'href="https://doi.org/10.5281/zenodo.23290449"' in f and "GPL-3.0-or-later" in f
+    page = build_report(ROWS, tmp_path / "r.html").read_text("utf-8")
+    assert footer_line() in page and 'data-theme="dark"' in page and "fonts.googleapis" not in page

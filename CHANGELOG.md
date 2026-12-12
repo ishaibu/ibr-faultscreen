@@ -4,6 +4,36 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-12
+
+Results are unchanged: the same simulations, labels, model and demo dataset
+(dataset version 2.0). This release brings the dashboard and report in line
+with the other grid screening tools by the same author.
+
+### Added
+- Dashboard and report: an Auto / Light / Dark color theme switch. Auto follows
+  the device setting; a Light or Dark choice is remembered in the browser.
+  Printing always uses the light theme.
+- Dashboard: the criteria and settings used (case, number of scenarios,
+  criteria file, ride-through counting, simulator version) shown as chips under
+  the title.
+- Dashboard: "Find bus" box next to the map zoom buttons; it zooms to the bus
+  and selects it.
+- `tools/prerelease_check.py` now also checks the README version line, the
+  README "How to cite" version and that the changelog date matches
+  `CITATION.cff`.
+
+### Changed
+- Dashboard and report footer: "Screening only · IBR-FaultScreen vX.Y.Z ·
+  Developed by Shaibu Ibrahim, P.E. · Cite: doi:… · Dataset: doi:… ·
+  GPL-3.0-or-later", with the software and dataset DOIs as links.
+- Result colors follow the shared palette of the tool suite: red #d92d20
+  (RISKY), amber #dc6803 (watch), green #079455 (OK).
+- Report: neutral gray palette and the system font (no web font download), as
+  in the dashboard; the header shows the theme switch.
+- The dashboard header has a teal underline, as in the other tools.
+- Colab quick start installs `ibr-faultscreen>=0.4.0`.
+
 ## [0.3.1] - 2026-11-29
 
 ### Fixed

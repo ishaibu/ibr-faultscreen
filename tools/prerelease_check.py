@@ -1,6 +1,8 @@
 """Pre-release checks. Run from the project folder:  python tools/prerelease_check.py
 
-Checks that the version agrees everywhere, the changelog has an entry for it,
+Checks that the version agrees everywhere (pyproject.toml, CITATION.cff, the
+README's version line and its "How to cite" entry), the changelog has an entry
+for it with the same date as CITATION.cff,
 nothing large or private is tracked by Git, no internal planning labels are
 left, and the files a release needs exist.
 It does not run the tests: run `pytest` separately.
@@ -33,6 +35,21 @@ notes.append(f"CITATION.cff date-released: {d.group(1) if d else 'missing'}")
 log = (ROOT / "CHANGELOG.md").read_text("utf-8")
 if f"## [{version}]" not in log:
     problems.append(f"CHANGELOG.md has no '## [{version}]' section")
+else:
+    cd = re.search(rf"^## \[{re.escape(version)}\] - ([\d-]+)", log, re.M)
+    if d and cd and cd.group(1) != d.group(1):
+        problems.append(f"CHANGELOG.md date {cd.group(1)} differs from CITATION.cff date-released {d.group(1)}")
+
+readme = (ROOT / "README.md").read_text("utf-8")
+rv = re.search(r"^Version (\S+?)\.? Author", readme, re.M)
+if not rv or rv.group(1) != version:
+    problems.append(f"README.md version line says {rv.group(1) if rv else 'nothing'}, expected {version}")
+cite = re.findall(r"\(Version ([^)]+)\) \[Computer software\]", readme)
+if not cite:
+    problems.append("README.md 'How to cite' has no '(Version X) [Computer software]' entry")
+elif any(c != version for c in cite):
+    problems.append(f"README.md 'How to cite' says Version {', '.join(cite)}, expected {version}")
+notes.append(f"README citation version: {', '.join(cite) or 'missing'}")
 
 for f in ("LICENSE", "README.md", ".github/workflows/release.yml",
           ".github/workflows/tests.yml", "src/ibr_faultscreen/data/criteria_prc029.yaml",

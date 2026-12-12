@@ -166,6 +166,9 @@ def dashboard_data(rows, *, case="ieee39", dyr=None, title="", criteria_source="
         "has_eac": any(bool((traces[k].get("eac") or {}).get("ok")) for k in (traces or {})),
         "ramp": list(RISK_RAMP), "pulse": PULSE_SHARE, "hard": SOLVER_HARD_SHARE,
         "hard_min": SOLVER_HARD_MIN_FAULTS,
+        "author": ibr_faultscreen.AUTHOR, "license": ibr_faultscreen.LICENSE,
+        "doi": ibr_faultscreen.SOFTWARE_DOI, "dataset_doi": ibr_faultscreen.DATASET_DOI,
+        "repo": ibr_faultscreen.REPO_URL,
     }
 
 
@@ -295,6 +298,7 @@ _PAGE = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <title>__TITLE__</title>
+<script>try{var t=localStorage.getItem("ibrfs-theme");if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
 <style>__CSS__</style>
 __HEAD__
 </head><body>
@@ -310,9 +314,11 @@ __HEAD__
 <main id="main" tabindex="-1">
   <header class="top">
     <div class="ttl"><h1 id="title"></h1><p class="sub" id="subtitle"></p></div>
+    <div class="tools"><div class="theme" role="group" aria-label="Color theme"><button type="button" data-theme="auto" title="Follow the device setting">Auto</button><button type="button" data-theme="light">Light</button><button type="button" data-theme="dark">Dark</button></div>
     <div class="actions"><button class="btn ghost" type="button" id="print">Print / PDF</button>
-      <button class="btn ghost" type="button" id="csv">Download CSV</button></div>
+      <button class="btn ghost" type="button" id="csv">Download CSV</button></div></div>
   </header>
+  <details class="setd" id="setd"><summary>Settings used</summary><div class="setchips" id="setchips"></div></details>
   <section class="filters" id="filters" aria-label="Filters">
     <button class="ftoggle" type="button" id="ftoggle" aria-expanded="false"><span id="fsum"></span><b>Edit</b></button>
     <div class="fgrp" id="g-ibr"><span class="flab" id="l-ibr">IBRs</span><div class="chips" id="f-ibr" role="group" aria-labelledby="l-ibr"></div></div>
@@ -431,11 +437,16 @@ __BODY__
 _CSS = r"""
 :root{--side:#12304f;--side-on:#1b4470;--side-fg:#d3e0ee;--side-line:transparent;--accent:#0a9396;--accent-d:#077a7d;
 --page:#eef1f4;--bg:#fff;--card:#f8f9fb;--fg:#1d2939;--muted:#5d6b7e;--line:#e4e7ec;--edge:#98a2b3;
---bad:#c4320a;--badbg:#fef3f2;--warn:#b54708;--warnbg:#fffaeb;--ok:#067647;--okbg:#ecfdf3;--unk:#475467;--unkbg:#f2f4f7;
+--bad:#d92d20;--badbg:#fef3f2;--warn:#dc6803;--warnbg:#fffaeb;--ok:#079455;--okbg:#ecfdf3;--unk:#475467;--unkbg:#f2f4f7;
 --hl:#fff7e6;--focus:#7cc7c8;--shadow:0 1px 2px rgba(16,24,40,.05)}
-@media (prefers-color-scheme:dark){:root{--side:#0c2238;--side-on:#163a5e;--side-line:#24405e;--page:#0b1220;--bg:#101828;
+/* Dark theme: chosen with the Auto/Light/Dark switch, or following the device in Auto */
+:root[data-theme=dark]{--side:#0c2238;--side-on:#163a5e;--side-line:#24405e;--page:#0b1220;--bg:#101828;
 --card:#1d2939;--fg:#f2f4f7;--muted:#a4b0c0;--line:#344054;--edge:#667085;--bad:#f97066;--badbg:#3b1512;--warn:#fdb022;
---warnbg:#3a2508;--ok:#47cd89;--okbg:#0b3321;--unk:#cbd5e1;--unkbg:#1d2939;--hl:#2a2010;--shadow:none}}
+--warnbg:#3a2508;--ok:#47cd89;--okbg:#0b3321;--unk:#cbd5e1;--unkbg:#1d2939;--hl:#2a2010;--shadow:none;color-scheme:dark}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--side:#0c2238;--side-on:#163a5e;--side-line:#24405e;--page:#0b1220;--bg:#101828;
+--card:#1d2939;--fg:#f2f4f7;--muted:#a4b0c0;--line:#344054;--edge:#667085;--bad:#f97066;--badbg:#3b1512;--warn:#fdb022;
+--warnbg:#3a2508;--ok:#47cd89;--okbg:#0b3321;--unk:#cbd5e1;--unkbg:#1d2939;--hl:#2a2010;--shadow:none;color-scheme:dark}}
+:root[data-theme=light]{color-scheme:light}
 *{box-sizing:border-box}html{-webkit-text-size-adjust:100%}html,body{margin:0}
 body{font:15px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;background:var(--page);color:var(--fg)}
 button,select,input,output{font:inherit;color:inherit}
@@ -460,7 +471,18 @@ button,select,input,output{font:inherit;color:inherit}
 .tabs,.allmenu{display:none}
 /* main */
 main{padding:18px 24px 40px;outline:none;width:100%;max-width:1560px;margin:0 auto}
-.top{display:flex;align-items:flex-start;justify-content:space-between;gap:12px 16px;flex-wrap:wrap}
+.top{display:flex;align-items:flex-start;justify-content:space-between;gap:12px 16px;flex-wrap:wrap;padding-bottom:12px;border-bottom:2px solid var(--accent)}
+.tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.theme{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.theme button{font-size:13px;padding:6px 10px;border:0;background:var(--bg);color:var(--fg);cursor:pointer}
+.theme button+button{border-left:1px solid var(--line)}
+.theme button[aria-pressed=true]{background:var(--accent);color:#fff;font-weight:600}
+.setd{margin:10px 0 0}.setd>summary{cursor:pointer;font-size:12.5px;font-weight:600;color:var(--accent)}
+@media (min-width:641px){.setd>summary{display:none}}
+.setchips{display:flex;gap:6px;flex-wrap:wrap;margin:0}.setd>summary+.setchips{margin-top:6px}
+.setchips span{font-size:12px;border:1px solid var(--line);border-radius:999px;padding:2px 9px;color:var(--muted);background:var(--card);max-width:100%;overflow-wrap:anywhere}
+.setchips b{color:var(--fg);font-weight:600}
+.findbus{width:7.5em;font-size:12.5px;padding:3px 8px}
 h1{font-size:20px;line-height:1.3;margin:0}.sub{color:var(--muted);font-size:13px;margin:3px 0 0}
 .actions{display:flex;gap:8px}
 .btn{display:inline-flex;align-items:center;gap:6px;background:var(--accent);color:#fff;border:1px solid var(--accent);border-radius:8px;
@@ -562,7 +584,8 @@ select.mini{font-size:12.5px;padding:3px 8px}
 .defs{margin:10px 0 0;padding-left:18px;font-size:12.5px;color:var(--muted)}.defs li{margin:4px 0}.defs b{color:var(--fg)}
 .prose{font-size:14px;max-width:880px}.prose h3{margin-top:14px}.prose li{margin:4px 0}
 pre.md{white-space:pre-wrap;background:var(--card);padding:12px 14px;border-radius:8px;font-size:12.5px;overflow-wrap:anywhere;max-height:520px;overflow:auto}
-.foot{color:var(--muted);font-size:12px;margin-top:10px;overflow-wrap:anywhere}
+.foot{color:var(--muted);font-size:12px;margin-top:14px;padding-top:10px;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.foot a{color:var(--accent);text-decoration:underline;text-underline-offset:2px}
 /* light "paper" panels: the report's trajectory player and the explorer */
 .paper{--ink:#1d1d1b;--ink2:#55544f;--line:#e6e5e0;--soft:#f4f8f8;--card:#f6f7f7;--teal:#0a9396;--teal-d:#077a7d;
  --bad:#b8401c;--warn:#a86b00;--good:#1b7a46;background:#fff;color:#1d1d1b;color-scheme:light}
@@ -601,7 +624,8 @@ pre.md{white-space:pre-wrap;background:var(--card);padding:12px 14px;border-radi
  #eacroot .plegend{grid-column:1/-1}#eacroot .eactxt{margin-top:0;font-size:13.5px}}
 #trfoot ul{margin:12px 0 0;padding-left:18px;font-size:12.5px;color:#55544f}#trfoot li{margin:3px 0}
 .paper .btn{background:#0a9396;border-color:#0a9396;color:#fff}.paper .btn.ghost{background:#fff;color:#077a7d;border-color:#bfe0e1}
-@media (prefers-color-scheme:dark){.paper{border-color:#344054}}
+:root[data-theme=dark] .paper{border-color:#344054}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]) .paper{border-color:#344054}}
 /* tablet */
 @media (max-width:1180px){.kpis{grid-template-columns:repeat(3,minmax(0,1fr))}.grid2,.grid2.wide{grid-template-columns:minmax(0,1fr)}
  .mapbox{height:min(60vh,520px)}}
@@ -624,7 +648,7 @@ pre.md{white-space:pre-wrap;background:var(--card);padding:12px 14px;border-radi
 }
 /* phone */
 @media (max-width:640px){
- .actions{display:none}h1{font-size:17px}
+ .actions{display:none}h1{font-size:17px}.theme button{font-size:12.5px;padding:5px 8px}.setchips span{font-size:11.5px}
  .filters{padding:8px 12px;gap:10px 16px;position:static}.filters .fgrp,.filters .reset{display:none}
  .filters.open .fgrp{display:flex}.filters.open .reset{display:inline}
  .ftoggle{display:flex;width:100%;justify-content:space-between;align-items:center;background:none;border:0;padding:2px 0;cursor:pointer;font-size:13.5px;text-align:left;gap:10px}
@@ -645,7 +669,9 @@ pre.md{white-space:pre-wrap;background:var(--card);padding:12px 14px;border-radi
 }
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 @media print{
- .side,.filters .ftoggle,.actions,.mapctl,.more,#v-explore,.ttools,.tchips,select.mini,.reset,.ovnote{display:none!important}
+ :root,:root[data-theme=dark]{--page:#fff;--bg:#fff;--card:#f8f9fb;--fg:#1d2939;--muted:#5d6b7e;--line:#e4e7ec;--edge:#98a2b3;
+ --bad:#d92d20;--badbg:#fef3f2;--warn:#dc6803;--warnbg:#fffaeb;--ok:#079455;--okbg:#ecfdf3;--unk:#475467;--unkbg:#f2f4f7;--hl:#fff7e6;color-scheme:light}
+ .setd>summary,.tools,.findbus,.side,.filters .ftoggle,.actions,.mapctl,.more,#v-explore,.ttools,.tchips,select.mini,.reset,.ovnote{display:none!important}
  .app{display:block}body{background:#fff;color:#000}main{padding:0}.filters{position:static;box-shadow:none;display:flex!important}
  .view{display:block!important;break-before:page}.vh{position:static;width:auto;height:auto;clip:auto;font-size:18px;margin:0 0 8px}
  .card{break-inside:avoid;box-shadow:none}.tscroll{max-height:none;overflow:visible}.mapbox{height:420px}
@@ -874,7 +900,7 @@ function buildMap(M) {
     var t = document.createElementNS(NS, 'text'); t.setAttribute('x', p[0]); t.setAttribute('y', p[1]); t.textContent = b; 
     var ti = document.createElementNS(NS, 'title');
     gg.appendChild(halo); gg.appendChild(sh); gg.appendChild(t); gg.appendChild(ti); g.appendChild(gg);
-    M.nodes[b] = {g: gg, sh: sh, t: t, ti: ti, halo: halo};
+    M.nodes[b] = {g: gg, sh: sh, t: t, ti: ti, halo: halo, p: p};
     function pick() { if (M.moved) return; selBus = b; drawSel(); }
     gg.addEventListener('click', pick);
     gg.addEventListener('keydown', function (ev) { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); selBus = b; drawSel(); } });
@@ -892,11 +918,24 @@ function buildMap(M) {
   var ctl = document.getElementById('ctl-' + M.key);
   ctl.innerHTML = '<span class="mhint">' + (M.key === 'o' && !phone ? 'Ctrl + scroll or pinch to zoom · drag to move' : 'Pinch or scroll to zoom · drag to move') + '</span>' +
     '<span class="zoom"><button type="button" aria-label="Zoom in">+</button><button type="button" aria-label="Zoom out">−</button>' +
-    '<button type="button" class="fit" aria-label="Fit the map">Fit</button></span>';
+    '<button type="button" class="fit" aria-label="Fit the map">Fit</button>' +
+    '<input type="search" class="findbus" placeholder="Find bus" aria-label="Find bus by number" inputmode="numeric"></span>';
   var zb = ctl.querySelectorAll('button');
+  var fb = ctl.querySelector('.findbus');
+  fb.onkeydown = function (ev) { if (ev.key === 'Enter') { ev.preventDefault(); findBus(M, fb); } };
+  fb.onchange = function () { findBus(M, fb); };
   zb[0].onclick = function () { zoomAt(M, 0.7); }; zb[1].onclick = function () { zoomAt(M, 1 / 0.7); };
   zb[2].onclick = function () { M.vb = M.full.slice(); setVB(M); };
   panzoom(M);
+}
+function findBus(M, el) {
+  var b = String(el.value || '').trim().replace(/^bus\s*/i, ''); if (!b) return;
+  var n = M.nodes[b];
+  if (!n) { el.setCustomValidity('No bus ' + b); el.reportValidity(); setTimeout(function () { el.setCustomValidity(''); }, 1500); return; }
+  el.setCustomValidity('');
+  var nw = M.full[2] * 0.45, nh = nw * M.full[3] / M.full[2];
+  M.vb = [n.p[0] - nw / 2, n.p[1] - nh / 2, nw, nh]; setVB(M);
+  selBus = Number(b); drawSel(); try { n.g.focus({preventScroll: true}); } catch (e) {}
 }
 function setVB(M) { M.svg.setAttribute('viewBox', M.vb.join(' ')); var s = M.vb[2] / M.full[2];
   // keep bus numbers readable at any zoom
@@ -1251,9 +1290,29 @@ function update() { refilter(); _bs = null; shown = 100; draw(); nav(); }
 
 /* ---------------- start ---------------- */
 $('#title').textContent = D.title || 'IBR-FaultScreen dashboard';
-$('#subtitle').innerHTML = D.subtitle || (esc(D.case) + ' · ' + fmtN(N) + ' scenarios · ' + esc(D.criteria));
+$('#subtitle').innerHTML = D.subtitle || (esc(D.case) + ' · ' + fmtN(N) + ' scenarios · screening results, not a study');
 $('#sfoot').innerHTML = 'IBR-FaultScreen ' + esc(D.version) + '<br>Screening only: results do not replace interconnection studies.';
-$('#foot').innerHTML = 'Generated by IBR-FaultScreen ' + esc(D.version) + ' (GPL-3.0-or-later) on ' + esc(D.date) + ' · https://github.com/ishaibu/ibr-faultscreen';
+function doiLink(d) { return '<a href="https://doi.org/' + esc(d) + '">doi:' + esc(d) + '</a>'; }
+$('#foot').innerHTML = 'Screening only · IBR-FaultScreen v' + esc(D.version) + ' · Developed by ' + esc(D.author) +
+  ' · Cite: ' + (D.doi ? doiLink(D.doi) : "see the repository's CITATION.cff") +
+  (D.dataset_doi ? ' · Dataset: ' + doiLink(D.dataset_doi) : '') + ' · ' + esc(D.license) +
+  ' · Generated ' + esc(D.date) + ' · <a href="' + esc(D.repo) + '">' + esc(D.repo.replace('https://', '')) + '</a>';
+(function () {
+  var c = [['Case', D.case], ['Scenarios', fmtN(N)], ['Criteria', D.criteria]];
+  if (D.counting) c.push(['Ride-through counting', D.counting.replace('_', ' ')]);
+  if (D.andes) c.push(['Simulator', 'ANDES ' + D.andes]);
+  $('#setchips').innerHTML = c.map(function (x) { return '<span>' + esc(x[0]) + ': <b>' + esc(x[1]) + '</b></span>'; }).join('');
+})();
+(function () { var sd = $('#setd'), mq = window.matchMedia('(max-width:640px)');
+  function f() { sd.open = !mq.matches; } f(); if (mq.addEventListener) mq.addEventListener('change', f);
+  window.addEventListener('beforeprint', function () { sd.open = true; }); })();
+function setTheme(t, save) {
+  if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t); else document.documentElement.removeAttribute('data-theme');
+  document.querySelectorAll('.theme button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.theme === t)); });
+  if (save) { try { if (t === 'auto') localStorage.removeItem('ibrfs-theme'); else localStorage.setItem('ibrfs-theme', t); } catch (e) {} }
+}
+(function () { var t = 'auto'; try { t = localStorage.getItem('ibrfs-theme') || 'auto'; } catch (e) {} setTheme(t, false);
+  document.querySelectorAll('.theme button').forEach(function (b) { b.onclick = function () { setTheme(b.dataset.theme, true); }; }); })();
 $('#print').onclick = doPrint; $('#csv').onclick = doCsv;
 if (D.ov_note) { $('#ovnote').innerHTML = D.ov_note; $('#ovnote').hidden = false; }
 var er = $('#eacreplay'); if (er) er.onclick = function () { var r = $('#replay'); if (r) r.click(); };

@@ -28,7 +28,7 @@ RISKY faults grows from 16% with no IBRs to 52% with four. <a href="https://isha
 > interconnection study. RMS positive-sequence simulation (ANDES), generic WECC IBR models,
 > balanced faults.
 
-Version 0.3.1. Author: Shaibu Ibrahim, P.E. License: GPL-3.0-or-later.
+Version 0.4.0. Author: Shaibu Ibrahim, P.E. License: GPL-3.0-or-later.
 
 ## Try it
 
@@ -166,13 +166,16 @@ longer while ANDES prepares its models) and opens an HTML report. Results go to
 It is one HTML file that works offline: views for the overview, network map, scenarios,
 failure modes, ride-through, trajectories, the equal-area view and the machine-learning (ML)
 screening model; filters by number of IBRs,
-clearing time, outcome and failure mode; a zoomable map with details for any bus; search, sort
-and CSV download; print to PDF; dark mode; laid out for phones. It shows the results exactly as
+clearing time, outcome and failure mode; a zoomable map with "Find bus" and details for any bus;
+the criteria and settings used, shown under the title; search, sort and CSV download; print to PDF;
+an Auto / Light / Dark switch (Auto follows the device, the choice is remembered in the browser);
+laid out for phones. Every dashboard and report ends with a footer line giving the version and the
+software and dataset DOIs (Digital Object Identifiers) to cite. It shows the results exactly as
 the report does and calculates nothing new: the filters only choose which scenarios are counted.
 
 <p align="center">
   <a href="https://ishaibu.github.io/ibr-faultscreen/demo/"><img src="https://raw.githubusercontent.com/ishaibu/ibr-faultscreen/main/docs/images/dashboard.png" width="760"
-  alt="IBR-FaultScreen dashboard: navy sidebar of views, filters, six summary cards, the IEEE 39-bus network map shaded by RISKY share, and the riskiest fault buses"></a>
+  alt="IBR-FaultScreen dashboard: navy sidebar of views, Auto, Light and Dark theme buttons, the settings used, filters, six summary cards, the IEEE 39-bus network map shaded by RISKY share, and the riskiest fault buses"></a>
 </p>
 
 ## Commands
@@ -290,7 +293,7 @@ IEEE 39-bus case is enough. See `CONTRIBUTING.md`.
 If you use IBR-FaultScreen, please cite the software, and the dataset if you use it:
 
 > Ibrahim, S. (2026). *IBR-FaultScreen: fault-scenario screening for grids with
-> inverter-based resources* (Version 0.3.1) [Computer software]. Zenodo.
+> inverter-based resources* (Version 0.4.0) [Computer software]. Zenodo.
 > https://doi.org/10.5281/zenodo.23290219
 
 > Ibrahim, S. (2026). *IBR-FaultScreen fault-screening datasets: 5,000 sampled and 37,120
