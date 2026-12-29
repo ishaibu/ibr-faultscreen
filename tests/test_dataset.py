@@ -89,3 +89,26 @@ def test_resume_notes_a_different_version(tmp_path):
     run_dataset([Scenario("A", fault=FaultSpec(16, clear_time=0.1))], default_criteria(),
                 tmp_path, progress=said.append)
     assert any("different IBR-FaultScreen version" in s for s in said)
+
+
+def test_resume_reruns_worker_crashes_and_keeps_the_last_row(tmp_path):
+    """A row whose worker died is run again on resume; the last row of an id counts."""
+    import csv
+    from ibr_faultscreen.dataset import WORKER_CRASH, _fields, finalize
+    fields = _fields()
+    rows = [{"scenario_id": "A", "status": "error", "label": "RISKY", "message": WORKER_CRASH},
+            {"scenario_id": "B", "status": "completed", "label": "OK"},
+            {"scenario_id": "A", "status": "completed", "label": "OK"}]
+    out = finalize(rows, {"A", "B"}, tmp_path / "d.csv")
+    got = list(csv.DictReader(open(out, newline="", encoding="utf-8")))
+    assert [(r["scenario_id"], r["status"]) for r in got] == [("A", "completed"), ("B", "completed")]
+    assert set(fields) >= {"scenario_id", "status", "message"}
+
+
+def test_workers_use_one_math_thread(monkeypatch):
+    import os
+    from ibr_faultscreen import dataset
+    for k in dataset._THREAD_VARS:
+        monkeypatch.delenv(k, raising=False)
+    dataset._single_thread_env()
+    assert all(os.environ[k] == "1" for k in dataset._THREAD_VARS)

@@ -213,6 +213,25 @@ class _Slot:
     name: str = ""
 
 
+#: Message of a row whose worker process died. Such rows are run again when a
+#: run is resumed (the crash says nothing about the scenario itself).
+WORKER_CRASH = "worker process ended unexpectedly"
+
+#: Math libraries (OpenBLAS, MKL, OpenMP) start one thread per CPU core in every
+#: worker process. With many workers that multiplies into more threads and
+#: memory than the computer has (seen on Windows: "OpenBLAS error: Memory
+#: allocation still failed"), so each worker uses one thread; the parallelism
+#: comes from the workers. The small matrices of a screening case gain nothing
+#: from more threads.
+_THREAD_VARS = ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS",
+                "NUMEXPR_NUM_THREADS")
+
+
+def _single_thread_env():
+    for k in _THREAD_VARS:
+        os.environ.setdefault(k, "1")
+
+
 def _spawn(ctx, settings, name):
     parent, child = ctx.Pipe()
     p = ctx.Process(target=_worker, args=(child, settings), daemon=True, name=name)
@@ -228,6 +247,23 @@ def _append(path, row, fields):
         if new:
             w.writeheader()
         w.writerow(row)
+
+
+def _send(slot, ctx, settings, tries=3):
+    """Send the slot's task; if its worker has died (for example it could not
+    start), start a new one and try again."""
+    for _ in range(tries):
+        try:
+            slot.conn.send(slot.task)
+            return
+        except (BrokenPipeError, OSError):
+            slot.proc.kill()
+            slot.proc.join()
+            fresh = _spawn(ctx, settings, slot.name)
+            slot.proc, slot.conn = fresh.proc, fresh.conn
+    raise RuntimeError("worker processes keep failing to start (often a lack of memory); "
+                       "run again with fewer workers, for example --workers 4. Finished "
+                       "scenarios are kept: the same command resumes the run.")
 
 
 @dataclass
@@ -268,8 +304,10 @@ def run_dataset(scenarios: list[Scenario], settings: CriteriaSettings, out_dir,
     if prog.exists():
         with open(prog, newline="", encoding="utf-8") as fh:
             reader = csv.DictReader(fh)
-            done = {r["scenario_id"] for r in reader}
+            rows_done = list(reader)
             old = reader.fieldnames or []
+        latest = {r["scenario_id"]: r for r in rows_done}
+        done = {k for k, r in latest.items() if r.get("message") != WORKER_CRASH}
         if old and old != fields:
             # progress.csv was started by another version: keep its columns, so the
             # rows stay aligned (columns it does not have are left out).
@@ -281,6 +319,7 @@ def run_dataset(scenarios: list[Scenario], settings: CriteriaSettings, out_dir,
     if n_skip:
         progress(f"Resuming: {n_skip} scenarios already done, {len(todo)} to go.")
     workers = max(1, min(workers or max(1, (os.cpu_count() or 2) - 1), len(todo) or 1))
+    _single_thread_env()
     ctx = mp.get_context("spawn")
     t0 = time.perf_counter()
     n_timeout = finished = 0
@@ -291,7 +330,7 @@ def run_dataset(scenarios: list[Scenario], settings: CriteriaSettings, out_dir,
             for s in slots:
                 if s.task is None and queue:
                     s.task, s.started = queue.pop(0), time.perf_counter()
-                    s.conn.send(s.task)
+                    _send(s, ctx, settings)
             busy = [s for s in slots if s.task is not None]
             ready = wait([s.conn for s in busy], timeout=1.0)
             now = time.perf_counter()
@@ -300,9 +339,9 @@ def run_dataset(scenarios: list[Scenario], settings: CriteriaSettings, out_dir,
                 if s.conn in ready:
                     try:
                         row = s.conn.recv()
-                    except EOFError:          # worker died
+                    except (EOFError, OSError):          # worker died
                         row = {**scenario_to_dict(s.task), "status": "error", "label": "RISKY",
-                               "risky": 1, "message": "worker process ended unexpectedly"}
+                               "risky": 1, "message": WORKER_CRASH}
                 elif now - s.started > timeout_s:
                     row = {**scenario_to_dict(s.task), "status": "timeout", "label": "RISKY",
                            "risky": 1, "message": f"no result within {timeout_s:g} s"}
@@ -341,7 +380,7 @@ def run_dataset(scenarios: list[Scenario], settings: CriteriaSettings, out_dir,
                                             plan=plan, settings=settings,
                                             criteria_source=criteria_source,
                                             scenario_source=scenario_source)
-    summary.counts = _count(rows)
+    summary.counts = _count(list({r["scenario_id"]: r for r in rows}.values()))
     return summary
 
 
@@ -352,12 +391,10 @@ def read_rows(path) -> list[dict]:
 
 def finalize(rows, ids, path) -> Path:
     """Write the deterministic dataset file: chosen ids, sorted, no run-time columns."""
-    keep = sorted((r for r in rows if r["scenario_id"] in ids), key=lambda r: r["scenario_id"])
-    seen, uniq = set(), []
-    for r in keep:                               # a resumed run may repeat an id
-        if r["scenario_id"] not in seen:
-            seen.add(r["scenario_id"])
-            uniq.append(r)
+    # a resumed run may repeat an id (a scenario rerun after its worker crashed):
+    # the last row of each id counts
+    latest = {r["scenario_id"]: r for r in rows if r["scenario_id"] in ids}
+    uniq = [latest[k] for k in sorted(latest)]
     fields = [f for f in _fields() if f not in RUNTIME_COLUMNS]
     with open(path, "w", newline="", encoding="utf-8") as fh:
         w = csv.DictWriter(fh, fieldnames=fields, extrasaction="ignore", lineterminator="\n")
