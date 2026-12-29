@@ -8,6 +8,24 @@ Models
 * ``logistic`` : standardized logistic regression (class-balanced).
 * ``gbm``      : scikit-learn HistGradientBoostingClassifier (class-balanced).
 
+Candidates compared in 0.5.0 (``train --compare``; all scikit-learn):
+
+* ``gbm_mono`` : gbm with monotonic constraints: risk may only rise with the
+                 clearing time and fall with the lowest IBR SCR and with the
+                 fault shunt impedance (physics-consistent; easier to trust).
+* ``gbm_cal``  : gbm calibrated with isotonic regression, so P(RISKY) can be
+                 read as a probability (same ranking, better Brier score).
+* ``rf``       : random forest, an independent tree model.
+* ``per_mode`` : one gbm per failure mode (rotor angle, voltage recovery,
+                 ride-through, frequency); the score is the largest of the four.
+* ``margin``   : gradient-boosted regression of the ride-through time ratio
+                 (near misses count, not only yes/no), with the other failure
+                 modes at the top of the scale.
+
+A candidate replaces gbm as the default only if it beats gbm on AUC, AP and
+study effort by more than the spread across repeated runs (see
+``compare_models``).
+
 Evaluation
 ----------
 Splits are grouped by FAULT BUS: a test fold only contains fault locations the
@@ -35,7 +53,9 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from sklearn.ensemble import HistGradientBoostingClassifier
+from sklearn.calibration import CalibratedClassifierCV
+from sklearn.ensemble import (HistGradientBoostingClassifier, HistGradientBoostingRegressor,
+                              RandomForestClassifier)
 from sklearn.inspection import permutation_importance
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
@@ -48,9 +68,14 @@ from sklearn.model_selection import GroupKFold
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-from .features import FEATURES
+from .features import FEATURES, FEATURES_V04
 
 MODEL_NAMES = ("rule", "logistic", "gbm")
+CANDIDATE_NAMES = ("gbm_mono", "gbm_cal", "rf", "per_mode", "margin")
+ALL_MODEL_NAMES = MODEL_NAMES + CANDIDATE_NAMES
+#: Failure-mode flag columns used by the per-mode model.
+MODE_FLAGS = ("flag_angle_unstable", "flag_voltage_recovery_fail",
+              "flag_ride_through_exposure", "flag_frequency_violation")
 DEFAULT_RECALL_TARGET = 0.95       # assumption; set by the author (design spec §11)
 EFFORT_TARGETS = (0.90, 0.95, 0.99)  # recall levels shown in the study-effort table
 #: A fault bus where at least this share of the dataset's scenarios ended
@@ -59,6 +84,11 @@ SOLVER_HARD_RATE = 0.20
 
 
 # ------------------------------------------------------------------ data
+
+def features_for(df) -> tuple:
+    """The feature set a dataset supports: the full 0.5.0 set when its columns
+    are there, else the set of earlier releases (datasets made before 0.5.0)."""
+    return FEATURES if all(c in df.columns for c in FEATURES) else FEATURES_V04
 
 def load_table(path, include_unknown: bool = False) -> pd.DataFrame:
     """Read dataset.csv and keep rows usable for learning.
@@ -75,8 +105,10 @@ def load_table(path, include_unknown: bool = False) -> pd.DataFrame:
     n_unknown = int((~known).sum())
     if not include_unknown:
         df = df[known]
-    df = df.dropna(subset=list(FEATURES)).reset_index(drop=True)
+    feats = features_for(df)
+    df = df.dropna(subset=list(feats)).reset_index(drop=True)
     df.attrs["n_unknown"] = n_unknown
+    df.attrs["features"] = feats
     df["risky"] = df["risky"].astype(int)
     return df
 
@@ -91,8 +123,8 @@ def _unknown_mask(df):
 def load_unknown(path) -> pd.DataFrame:
     """Rows whose outcome is unknown (unresolved failures, timeouts, errors)."""
     df = pd.read_csv(path)
-    df = df[_unknown_mask(df)].dropna(subset=list(FEATURES)).reset_index(drop=True)
-    return df
+    df = df[_unknown_mask(df)]
+    return df.dropna(subset=list(features_for(df))).reset_index(drop=True)
 
 
 def solver_failure_rates(path_or_df) -> dict:
@@ -107,8 +139,9 @@ def solver_failure_rates(path_or_df) -> dict:
     return out
 
 
-def xy(df):
-    return df[list(FEATURES)].to_numpy(float), df["risky"].to_numpy(int)
+def xy(df, features=None):
+    feats = features or df.attrs.get("features") or features_for(df)
+    return df[list(feats)].to_numpy(float), df["risky"].to_numpy(int)
 
 
 # ------------------------------------------------------------------ models
@@ -146,7 +179,95 @@ class RuleBaseline:
                 f"or lowest IBR SCR <= {self.s_star:.2f}")
 
 
-def make_model(name, seed=0):
+def _gbm(seed=0, **kw):
+    return HistGradientBoostingClassifier(class_weight="balanced", random_state=seed,
+                                          max_iter=300, learning_rate=0.05,
+                                          min_samples_leaf=40, max_depth=None,
+                                          l2_regularization=1.0, **kw)
+
+
+#: Direction of the monotonic constraints (gbm_mono): +1 risk rises with the
+#: feature, -1 risk falls. All other features are unconstrained.
+MONOTONIC = {"clear_time_s": 1, "scr_min": -1, "fault_shunt_pu": -1, "line_trip": 1,
+             "post_fault_sc_ratio": -1}
+
+
+class PerModeModel:
+    """One gbm per failure mode; P(RISKY) = the largest of the mode scores.
+    Needs the failure-mode flags, passed with `fit(X, y, modes=...)`."""
+
+    def __init__(self, seed=0):
+        self.seed = seed
+
+    def fit(self, X, y, modes=None):
+        self.classes_ = np.array([0, 1])
+        self.models_ = []
+        if modes is None:
+            raise ValueError("per_mode needs the failure-mode flags")
+        for j in range(modes.shape[1]):
+            t = modes[:, j]
+            if len(np.unique(t)) < 2:
+                continue                        # a mode never (or always) seen: skip
+            self.models_.append(_gbm(self.seed).fit(X, t))
+        if not self.models_:
+            self.models_.append(_gbm(self.seed).fit(X, y))
+        return self
+
+    def predict_proba(self, X):
+        p = np.max([m.predict_proba(X)[:, 1] for m in self.models_], axis=0)
+        return np.column_stack([1 - p, p])
+
+
+class MarginModel:
+    """Regression of a severity margin: the ride-through time ratio clipped to
+    0..CAP, and CAP for any other failure mode. The score is the predicted
+    severity mapped to 0..1 (1 at the RISKY boundary = 0.5)."""
+
+    CAP = 3.0
+
+    def __init__(self, seed=0):
+        self.seed = seed
+
+    def fit(self, X, y, margin=None):
+        self.classes_ = np.array([0, 1])
+        if margin is None:
+            raise ValueError("margin needs the severity target")
+        self.m_ = HistGradientBoostingRegressor(random_state=self.seed, max_iter=300,
+                                                learning_rate=0.05, min_samples_leaf=40,
+                                                l2_regularization=1.0).fit(X, margin)
+        return self
+
+    def predict_proba(self, X):
+        sev = self.m_.predict(X)
+        p = 1 / (1 + np.exp(-4 * (sev - 1)))
+        return np.column_stack([1 - p, p])
+
+
+def severity_margin(df) -> np.ndarray:
+    """Target of the margin model (see MarginModel)."""
+    col = df["rt_ratio_max"] if "rt_ratio_max" in df.columns else pd.Series(np.nan, index=df.index)
+    rt = pd.to_numeric(col, errors="coerce").replace(np.inf, MarginModel.CAP)
+    # np.array makes a writable copy: with pandas 3 (copy-on-write) to_numpy()
+    # can return a read-only view, and sev is changed in place below.
+    sev = np.array(rt.fillna(0.0).clip(0, MarginModel.CAP), dtype=float)
+    other = np.zeros(len(df), bool)
+    for c in ("flag_angle_unstable", "flag_voltage_recovery_fail", "flag_frequency_violation",
+              "flag_sim_fail"):
+        if c in df.columns:
+            other |= pd.to_numeric(df[c], errors="coerce").fillna(0).to_numpy() == 1
+    sev[other] = MarginModel.CAP
+    risky = df["risky"].to_numpy(int) == 1
+    sev[risky & (sev <= 1)] = MarginModel.CAP          # RISKY for a reason not above
+    return sev
+
+
+def mode_targets(df) -> np.ndarray:
+    cols = [pd.to_numeric(df[c], errors="coerce").fillna(0).to_numpy(int) if c in df.columns
+            else np.zeros(len(df), int) for c in MODE_FLAGS]
+    return np.column_stack(cols)
+
+
+def make_model(name, seed=0, features=FEATURES):
     if name == "rule":
         return RuleBaseline()
     if name == "logistic":
@@ -159,20 +280,43 @@ def make_model(name, seed=0):
         # (depth 3 had suited the 240-scenario demo set). Chosen on the same grouped
         # folds that report the result, so treat the gain as slightly optimistic.
         # (On the dataset regenerated with v0.2.0 the grouped AUC is 0.86.)
-        return HistGradientBoostingClassifier(class_weight="balanced", random_state=seed,
-                                              max_iter=300, learning_rate=0.05,
-                                              min_samples_leaf=40, max_depth=None,
-                                              l2_regularization=1.0)
+        return _gbm(seed)
+    if name == "gbm_mono":
+        return _gbm(seed, monotonic_cst=[MONOTONIC.get(f, 0) for f in features])
+    if name == "gbm_cal":
+        return CalibratedClassifierCV(_gbm(seed), method="isotonic", cv=3)
+    if name == "rf":
+        return RandomForestClassifier(n_estimators=300, min_samples_leaf=5,
+                                      class_weight="balanced_subsample", random_state=seed,
+                                      n_jobs=1)
+    if name == "per_mode":
+        return PerModeModel(seed)
+    if name == "margin":
+        return MarginModel(seed)
     raise ValueError(f"unknown model {name!r}")
 
 
-def _fit(name, X, y, recall_target, seed=0):
-    m = make_model(name, seed)
+def _fit(name, X, y, recall_target, seed=0, extra=None, features=FEATURES):
+    """Fit one model. `extra` holds the per-row targets some candidates need:
+    {"modes": array (n, 4), "margin": array (n,)}, already cut to the rows of X."""
+    m = make_model(name, seed, features)
     if name == "rule":
         return m.fit(X, y, recall_target)
     if len(np.unique(y)) < 2:
         raise ValueError("training data contains only one class")
+    if name == "per_mode":
+        return m.fit(X, y, modes=extra["modes"])
+    if name == "margin":
+        return m.fit(X, y, margin=extra["margin"])
     return m.fit(X, y)
+
+
+def _cut(extra, idx):
+    return None if extra is None else {k: v[idx] for k, v in extra.items()}
+
+
+def _extra(df):
+    return {"modes": mode_targets(df), "margin": severity_margin(df)}
 
 
 def threshold_for_recall(p, y, target):
@@ -184,11 +328,25 @@ def threshold_for_recall(p, y, target):
     return float(pos[k]) if k < pos.size else float(pos[-1])
 
 
-def _oof(name, X, y, groups, recall_target, n_splits, seed=0):
+def _folds(X, y, groups, n_splits, shuffle_seed=None):
+    """GroupKFold splits; with shuffle_seed the groups are assigned to folds at
+    random (repeated evaluation), otherwise the deterministic default."""
+    k = min(n_splits, len(np.unique(groups)))
+    if shuffle_seed is None:
+        return list(GroupKFold(n_splits=k).split(X, y, groups))
+    rng = np.random.default_rng(shuffle_seed)
+    uniq = np.unique(groups)
+    fold_of = dict(zip(uniq, rng.permutation(len(uniq)) % k))
+    f = np.array([fold_of[g] for g in groups])
+    return [(np.flatnonzero(f != i), np.flatnonzero(f == i)) for i in range(k)]
+
+
+def _oof(name, X, y, groups, recall_target, n_splits, seed=0, extra=None, features=FEATURES):
     """Out-of-fold probabilities with grouped folds."""
     p = np.full(len(y), np.nan)
-    for tr, te in GroupKFold(n_splits=min(n_splits, len(np.unique(groups)))).split(X, y, groups):
-        p[te] = _fit(name, X[tr], y[tr], recall_target, seed).predict_proba(X[te])[:, 1]
+    for tr, te in _folds(X, y, groups, n_splits):
+        p[te] = _fit(name, X[tr], y[tr], recall_target, seed, _cut(extra, tr),
+                     features).predict_proba(X[te])[:, 1]
     return p
 
 
@@ -215,30 +373,33 @@ def _metrics(y, p, thr):
 
 
 def evaluate_models(df, recall_target=DEFAULT_RECALL_TARGET, n_splits=5, seed=0,
-                    unknown=None) -> dict:
+                    unknown=None, models=MODEL_NAMES, shuffle_seed=None) -> dict:
     """Nested, location-grouped evaluation of every model (used by the model check).
 
     unknown: optional rows with an unknown outcome (`load_unknown`). They are
     never trained on; each is scored by the fold model that did not see its
     fault bus, to report how many the screen would have sent to simulation.
     """
-    X, y = xy(df)
+    feats = df.attrs.get("features") or features_for(df)
+    X, y = xy(df, feats)
+    extra = _extra(df)
     groups = df["fault_bus"].to_numpy()
     k = min(n_splits, len(np.unique(groups)))
     targets = sorted(set(EFFORT_TARGETS) | {recall_target})
     has_unk = unknown is not None and len(unknown) > 0
     if has_unk:
-        Xu = unknown[list(FEATURES)].to_numpy(float)
+        Xu = unknown[list(feats)].to_numpy(float)
         gu = unknown["fault_bus"].to_numpy()
     results = {}
-    for name in MODEL_NAMES:
+    for name in models:
         p = np.full(len(y), np.nan)
         thr = {t: np.full(len(y), np.nan) for t in targets}
         unk_flag = np.zeros(len(unknown), bool) if has_unk else None
         unk_seen = np.zeros(len(unknown), bool) if has_unk else None
-        for tr, te in GroupKFold(n_splits=k).split(X, y, groups):
-            inner = _oof(name, X[tr], y[tr], groups[tr], recall_target, max(2, k - 1), seed)
-            model = _fit(name, X[tr], y[tr], recall_target, seed)
+        for tr, te in _folds(X, y, groups, k, shuffle_seed):
+            inner = _oof(name, X[tr], y[tr], groups[tr], recall_target, max(2, k - 1), seed,
+                         _cut(extra, tr), feats)
+            model = _fit(name, X[tr], y[tr], recall_target, seed, _cut(extra, tr), feats)
             p[te] = model.predict_proba(X[te])[:, 1]
             for t in targets:
                 thr[t][te] = threshold_for_recall(inner, y[tr], t)
@@ -270,18 +431,23 @@ def evaluate_models(df, recall_target=DEFAULT_RECALL_TARGET, n_splits=5, seed=0,
     n_ibr = df["n_ibr"].to_numpy()
     cut = int(np.median(n_ibr))
     tr, te = n_ibr <= cut, n_ibr > cut
-    extra = None
     if te.sum() >= 10 and len(np.unique(y[tr])) == 2 and len(np.unique(y[te])) == 2:
-        extra = {"train": f"n_ibr <= {cut}", "test": f"n_ibr > {cut}", "models": {}}
-        for name in MODEL_NAMES:
-            inner = _oof(name, X[tr], y[tr], groups[tr], recall_target, k, seed)
+        extrap = {"train": f"n_ibr <= {cut}", "test": f"n_ibr > {cut}", "models": {}}
+        for name in models:
+            inner = _oof(name, X[tr], y[tr], groups[tr], recall_target, k, seed,
+                         _cut(extra, tr), feats)
             t = threshold_for_recall(inner, y[tr], recall_target)
-            pt = _fit(name, X[tr], y[tr], recall_target, seed).predict_proba(X[te])[:, 1]
-            extra["models"][name] = _metrics(y[te], pt, t)
+            pt = _fit(name, X[tr], y[tr], recall_target, seed, _cut(extra, tr),
+                      feats).predict_proba(X[te])[:, 1]
+            extrap["models"][name] = _metrics(y[te], pt, t)
+        extra_report = extrap
+    else:
+        extra_report = None
     return {"n": len(y), "n_risky": int(y.sum()), "n_fault_buses": len(np.unique(groups)),
+            "features": list(feats),
             "n_unknown_scored": len(unknown) if has_unk else 0,
             "recall_target": recall_target, "split": f"GroupKFold by fault bus, {k} folds (nested)",
-            "models": results, "extrapolation": extra}
+            "models": results, "extrapolation": extra_report}
 
 
 def model_check(report, model="gbm", baseline="rule", tolerance=0.05) -> tuple[bool, str]:
@@ -295,6 +461,57 @@ def model_check(report, model="gbm", baseline="rule", tolerance=0.05) -> tuple[b
            f"AUC {m['auc']:.3f}, AP {m['ap']:.3f} | {baseline}: recall {b['recall']:.2f}, "
            f"precision {b['precision']:.2f}, AUC {b['auc']:.3f}, AP {b['ap']:.3f}")
     return ok_recall and better, msg
+
+
+def compare_models(df, recall_target=DEFAULT_RECALL_TARGET, repeats=5, models=ALL_MODEL_NAMES,
+                   unknown=None, progress=print) -> dict:
+    """Run evaluate_models `repeats` times with the fault buses assigned to folds
+    at random (seeds 1..repeats) and summarize each model's mean and spread.
+
+    Decision rule (design decision for 0.5.0): a candidate replaces gbm only if
+    its mean AUC, AP and study effort at the recall target all beat gbm by more
+    than the larger of the two models' standard deviations across repeats
+    (study effort: a lower simulated share is better).
+    """
+    runs = []
+    for r in range(1, repeats + 1):
+        progress(f"  repeat {r}/{repeats}...")
+        runs.append(evaluate_models(df, recall_target, unknown=unknown, models=models,
+                                    shuffle_seed=r, seed=r))
+
+    def eff(m):
+        e = [x for x in m["effort"] if abs(x["recall_target"] - 0.95) < 1e-9]
+        return e[0]["flagged_share"] if e else m["flagged_share"]
+
+    summary = {}
+    for name in models:
+        vals = {"auc": [run["models"][name]["auc"] for run in runs],
+                "ap": [run["models"][name]["ap"] for run in runs],
+                "brier": [run["models"][name]["brier"] for run in runs],
+                "recall": [run["models"][name]["recall"] for run in runs],
+                "effort_95": [eff(run["models"][name]) for run in runs]}
+        summary[name] = {k: {"mean": float(np.mean(v)), "std": float(np.std(v))}
+                         for k, v in vals.items()}
+    decision = {}
+    g = summary.get("gbm")
+    for name in models:
+        if name in ("gbm", "rule", "logistic") or g is None:
+            continue
+        c = summary[name]
+        beats = {
+            "auc": c["auc"]["mean"] - g["auc"]["mean"] > max(c["auc"]["std"], g["auc"]["std"]),
+            "ap": c["ap"]["mean"] - g["ap"]["mean"] > max(c["ap"]["std"], g["ap"]["std"]),
+            "effort_95": g["effort_95"]["mean"] - c["effort_95"]["mean"]
+            > max(c["effort_95"]["std"], g["effort_95"]["std"]),
+        }
+        decision[name] = {"beats_gbm": beats, "replace_gbm": all(beats.values())}
+    winners = [n for n, d in decision.items() if d["replace_gbm"]]
+    best = (max(winners, key=lambda n: summary[n]["ap"]["mean"]) if winners else "gbm")
+    return {"repeats": repeats, "recall_target": recall_target, "n": runs[0]["n"],
+            "n_risky": runs[0]["n_risky"], "features": runs[0]["features"],
+            "split": "GroupKFold by fault bus, 5 folds (nested), fault buses assigned to "
+                     "folds at random in each repeat",
+            "summary": summary, "decision": decision, "default": best, "runs": runs}
 
 
 # ------------------------------------------------------------------ final model + explanations
@@ -339,24 +556,26 @@ def load_bundle(path) -> ModelBundle:
 def train_final(df, name="gbm", recall_target=DEFAULT_RECALL_TARGET, n_splits=5,
                 seed=0, report=None, dataset_sha=None, solver_rates=None) -> ModelBundle:
     """Fit on all data; threshold from grouped out-of-fold predictions."""
-    X, y = xy(df)
+    feats = df.attrs.get("features") or features_for(df)
+    X, y = xy(df, feats)
+    extra = _extra(df)
     groups = df["fault_bus"].to_numpy()
     k = min(n_splits, len(np.unique(groups)))
-    oof = _oof(name, X, y, groups, recall_target, k, seed)
+    oof = _oof(name, X, y, groups, recall_target, k, seed, extra, feats)
     thr = threshold_for_recall(oof, y, recall_target)
-    model = _fit(name, X, y, recall_target, seed)
+    model = _fit(name, X, y, recall_target, seed, extra, feats)
     # importance on held-out folds (not on training data)
     imps = []
-    for tr, te in GroupKFold(n_splits=k).split(X, y, groups):
-        m = _fit(name, X[tr], y[tr], recall_target, seed)
+    for tr, te in _folds(X, y, groups, k):
+        m = _fit(name, X[tr], y[tr], recall_target, seed, _cut(extra, tr), feats)
         if len(np.unique(y[te])) < 2:
             continue
         r = permutation_importance(m, X[te], y[te], scoring="roc_auc", n_repeats=5,
                                    random_state=seed)
         imps.append(r.importances_mean)
-    imp = np.mean(imps, axis=0) if imps else np.zeros(len(FEATURES))
-    sd = np.std(imps, axis=0) if imps else np.zeros(len(FEATURES))
-    importance = sorted(((f, float(a), float(b)) for f, a, b in zip(FEATURES, imp, sd)),
+    imp = np.mean(imps, axis=0) if imps else np.zeros(len(feats))
+    sd = np.std(imps, axis=0) if imps else np.zeros(len(feats))
+    importance = sorted(((f, float(a), float(b)) for f, a, b in zip(feats, imp, sd)),
                         key=lambda t: -t[1])
     import sklearn
 
@@ -369,8 +588,8 @@ def train_final(df, name="gbm", recall_target=DEFAULT_RECALL_TARGET, n_splits=5,
             "solver_hard_rate": SOLVER_HARD_RATE}
     if name == "rule":
         meta["rule"] = model.describe()
-    return ModelBundle(name, model, thr, FEATURES,
-                       {f: float(np.median(X[:, j])) for j, f in enumerate(FEATURES)},
+    return ModelBundle(name, model, thr, tuple(feats),
+                       {f: float(np.median(X[:, j])) for j, f in enumerate(feats)},
                        importance, meta)
 
 

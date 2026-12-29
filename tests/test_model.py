@@ -84,3 +84,30 @@ def test_solver_failure_rates():
                        "resolution": ["unresolved", "confirmed", "", "", ""]})
     r = solver_failure_rates(df)
     assert r[5] == {"n": 4, "unknown": 1, "rate": 0.25} and r[7]["unknown"] == 0
+
+
+def test_candidate_models_and_comparison():
+    """The 0.5.0 candidates fit, score in 0..1, and the comparison applies its rule."""
+    from ibr_faultscreen.model import CANDIDATE_NAMES, compare_models
+    df = synthetic(n=240, seed=3)
+    df["flag_angle_unstable"] = ((df["clear_time_s"] > 0.2) & (df["risky"] == 1)).astype(int)
+    df["flag_ride_through_exposure"] = ((df["risky"] == 1)
+                                        & (df["flag_angle_unstable"] == 0)).astype(int)
+    df["flag_voltage_recovery_fail"] = 0
+    df["flag_frequency_violation"] = 0
+    df["rt_ratio_max"] = np.where(df["flag_ride_through_exposure"] == 1, 1.5, 0.4)
+    cmp = compare_models(df, repeats=2, models=("gbm",) + CANDIDATE_NAMES, progress=lambda m: None)
+    for name in CANDIDATE_NAMES:
+        s = cmp["summary"][name]
+        assert 0.5 < s["auc"]["mean"] <= 1.0, name
+        assert 0.0 <= s["effort_95"]["mean"] <= 1.0
+        assert name in cmp["decision"]
+    assert cmp["default"] in ("gbm",) + CANDIDATE_NAMES
+
+
+def test_old_dataset_uses_old_feature_set():
+    from ibr_faultscreen.features import FEATURES_V04
+    from ibr_faultscreen.model import features_for
+    df = synthetic(n=50)
+    assert features_for(df) == FEATURES
+    assert features_for(df.drop(columns=["z0_th_pu"])) == FEATURES_V04

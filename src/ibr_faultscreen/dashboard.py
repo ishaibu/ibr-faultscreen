@@ -147,14 +147,18 @@ def dashboard_data(rows, *, case="ieee39", dyr=None, title="", criteria_source="
             _num(r.get("rt_ratio_max"), 3),
             ti,
             str(r.get("status") or ""),
+            "S" if str(r.get("fault_type") or "").lower() == "slg" else "3",
+            str(r.get("trip_branch") or ""),
+            _num(r.get("angle_ratio"), 3),
         ])
     andes_v = sorted({str(r.get("andes_version")) for r in rows if r.get("andes_version")})
+    run_set = run_settings(rows)
     pos = {int(b): [round(x, 4), round(y, 4)] for b, (x, y) in layout.items()}
     return {
         "title": title, "case": str(case), "n": len(data),
         "version": ibr_faultscreen.__version__, "date": date.today().isoformat(),
         "andes": ", ".join(andes_v), "criteria": criteria_source or "not recorded",
-        "counting": counting or "", "note": dataset_note,
+        "counting": counting or "", "note": dataset_note, "run": run_set,
         "layout_note": LAYOUT_NOTES[layout_source], "limits": LIMITS,
         "pos": pos, "edges": [[int(a), int(b), 1 if xf else 0] for a, b, xf in edges],
         "gens": gen_buses, "ibr_hv": sorted(ibr_hv),
@@ -170,6 +174,44 @@ def dashboard_data(rows, *, case="ieee39", dyr=None, title="", criteria_source="
         "doi": ibr_faultscreen.SOFTWARE_DOI, "dataset_doi": ibr_faultscreen.DATASET_DOI,
         "repo": ibr_faultscreen.REPO_URL,
     }
+
+
+RT_VOLTAGE_TEXT = {"phase_to_neutral": "per-phase, phase-to-neutral max/min (PRC-029 note 5)",
+                   "phase_to_phase": "per-phase, phase-to-phase max/min (PRC-029 note 5)",
+                   "positive_sequence": "positive-sequence"}
+
+
+def run_settings(rows) -> list:
+    """[(label, value)] describing fault types, clearing times, load levels, load
+    models and sequence data in `rows`, for the settings chips and the report."""
+    out = []
+    kinds = {}
+    for r in rows:
+        k = "SLG" if str(r.get("fault_type") or "").lower() == "slg" else "three-phase"
+        kinds[k] = kinds.get(k, 0) + 1
+    if kinds:
+        out.append(("Fault types", ", ".join(f"{k} {v:,}" for k, v in sorted(kinds.items(),
+                                                                              key=lambda t: t[0] != "three-phase"))))
+    cts = [x for x in (_num(r.get("clear_time_s")) for r in rows) if x is not None]
+    if cts:
+        lo, hi = min(cts) * 60, max(cts) * 60
+        out.append(("Clearing", f"{lo:.3g}–{hi:.3g} cycles" if hi - lo > 1e-6 else f"{lo:.3g} cycles"))
+    loads = [x for x in (_num(r.get("load_scale")) for r in rows) if x is not None]
+    if loads:
+        lo, hi = min(loads), max(loads)
+        out.append(("Load", f"{lo:.2f}–{hi:.2f} × base" if hi - lo > 1e-6 else f"{lo:.2f} × base"))
+    lm = sorted({str(r.get("load_model") or "z") for r in rows})
+    names = {"z": "constant impedance", "i": "constant current",
+             "ip_zq": "constant-current P, constant-impedance Q"}
+    out.append(("Load model", ", ".join(names.get(m, m) for m in lm)))
+    trips = sum(1 for r in rows if str(r.get("trip_branch") or "").strip())
+    if trips:
+        out.append(("Line trips", f"{trips:,} of {len(rows):,} faults cleared by opening a branch"))
+    if "SLG" in kinds:
+        seq = sorted({str(r.get("sequence_data") or "") for r in rows
+                      if str(r.get("fault_type") or "").lower() == "slg"})
+        out.append(("Sequence data", ", ".join(x or "built-in typical values" for x in seq)))
+    return out
 
 
 def _model_summary(rep):
@@ -241,7 +283,8 @@ def _traj_js():
 def build_dashboard(rows, out_path, *, title="IBR-FaultScreen dashboard", case="ieee39", dyr=None,
                     criteria_source="", dataset_note="", model_eval=None, model_card_md=None,
                     cct_rows=None, traces=None, figures=None, counting=None, extra_head="",
-                    explorer_html="", extra_body="", subtitle="", overview_note=""):
+                    explorer_html="", extra_body="", subtitle="", overview_note="",
+                    rt_voltage=None):
     """Write the dashboard HTML. `traces`: {scenario_id: plots.trace_payload(...)};
     `figures`: {scenario_id: png path next to the page} (offered as downloads).
     `explorer_html`, `extra_head`, `extra_body`, `overview_note` (HTML): used by the
@@ -251,6 +294,8 @@ def build_dashboard(rows, out_path, *, title="IBR-FaultScreen dashboard", case="
                        cct_rows=cct_rows, traces=traces, counting=counting)
     d["subtitle"] = subtitle
     d["ov_note"] = overview_note
+    if rt_voltage and any(x[0] == "Sequence data" for x in d["run"]):
+        d["run"].append(("Ride-through voltage (SLG)", RT_VOLTAGE_TEXT.get(rt_voltage, rt_voltage)))
     d["explorer"] = bool(explorer_html)
     png = {}
     for k, pth in (figures or {}).items():
@@ -324,6 +369,11 @@ __HEAD__
     <div class="fgrp" id="g-ibr"><span class="flab" id="l-ibr">IBRs</span><div class="chips" id="f-ibr" role="group" aria-labelledby="l-ibr"></div></div>
     <div class="fgrp" id="g-ct"><label class="flab" for="f-ct">Clearing</label>
       <div class="range"><input type="range" id="f-ct" min="0" max="1" step="1"><output id="f-ctv" for="f-ct"></output></div></div>
+    <div class="fgrp" id="g-ft"><label class="flab" for="f-ft">Fault</label><select id="f-ft">
+      <option value="">Both types</option><option value="3">Three-phase</option><option value="S">Single-line-to-ground</option></select></div>
+    <div class="fgrp" id="g-load"><label class="flab" for="f-load">Load</label><select id="f-load"></select></div>
+    <div class="fgrp" id="g-trip"><label class="flab" for="f-trip">Line trip</label><select id="f-trip">
+      <option value="">All</option><option value="n">Network restored</option><option value="t">Branch opened</option></select></div>
     <div class="fgrp"><label class="flab" for="f-out">Outcome</label><select id="f-out"></select></div>
     <div class="fgrp"><label class="flab" for="f-mode">Failure mode</label><select id="f-mode">
       <option value="">Any</option><option value="r">Ride-through</option><option value="a">Rotor angle</option>
@@ -380,8 +430,16 @@ __HEAD__
       <div class="card"><h3>RISKY share by clearing time</h3><div class="cols" id="c-ct"></div></div>
       <div class="card"><h3>RISKY share by IBR share of generation</h3><div class="cols" id="c-share"></div></div>
     </div>
+    <div class="grid2" id="ftload">
+      <div class="card" id="card-ft"><h3>RISKY share by fault type</h3><div class="cols" id="c-ft"></div></div>
+      <div class="card" id="card-load"><h3>RISKY share by load level</h3><p class="note">Load as a multiple of the base case.</p><div class="cols" id="c-load"></div></div>
+      <div class="card" id="card-trip"><h3>RISKY share by how the fault is cleared</h3><p class="note">Network restored, or a branch at the faulted bus opened.</p><div class="cols" id="c-trip"></div></div>
+      <div class="card" id="card-ang"><h3>Rotor-angle margin</h3><p class="note">Scenarios grouped by their largest angle spread as a share of the angle limit (80% to 100% is a near miss; above 100% the machines lost step). Bars show the RISKY share in each group; RISKY can also come from ride-through.</p><div class="cols" id="c-ang"></div></div>
+    </div>
     <div class="card"><h3>Failure modes by number of IBRs</h3><p class="note">Share of scenarios failing each check.</p>
       <div class="tscroll"><table class="tbl" id="modetab"></table></div></div>
+    <div class="card" id="card-modeft"><h3>Failure modes by fault type</h3><p class="note">Share of scenarios failing each check.</p>
+      <div class="tscroll"><table class="tbl" id="modetab2"></table></div></div>
   </section>
 
   <section class="view" id="v-rt" aria-labelledby="h-rt" hidden>
@@ -509,7 +567,7 @@ select,input[type=search]{border:1px solid var(--line);background:var(--card);bo
 .kpi>b{display:block;font-size:25px;line-height:1.25;margin-top:3px;font-variant-numeric:tabular-nums}
 .kpi>i{display:block;font-style:normal;font-size:12.5px;color:var(--muted)}
 body:not(.ov) .kpis{gap:8px}body:not(.ov) .kpi{padding:7px 12px}body:not(.ov) .kpi>b{font-size:19px}body:not(.ov) .kpi>i{display:none}
-body.nof .filters,body.nof .kpis{display:none}.sub a{color:var(--accent)}
+body.nof .filters,body.nof .kpis{display:none}.nw{white-space:nowrap}.sub a{color:var(--accent)}
 .bad{color:var(--bad)}.warn{color:var(--warn)}.okc{color:var(--ok)}
 .vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 .grid2{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:14px;margin-bottom:14px}
@@ -669,12 +727,22 @@ pre.md{white-space:pre-wrap;background:var(--card);padding:12px 14px;border-radi
 }
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 @media print{
- :root,:root[data-theme=dark]{--page:#fff;--bg:#fff;--card:#f8f9fb;--fg:#1d2939;--muted:#5d6b7e;--line:#e4e7ec;--edge:#98a2b3;
+ /* light colors in print, also when the device or the switch is set to dark: the id
+    selector outranks the dark-mode rules (found in v0.4.0 print checks) */
+ :root:not(#_print),:root:not(#_print)[data-theme=dark]{--page:#fff;--bg:#fff;--card:#f8f9fb;--fg:#1d2939;--muted:#5d6b7e;--line:#e4e7ec;--edge:#98a2b3;
  --bad:#d92d20;--badbg:#fef3f2;--warn:#dc6803;--warnbg:#fffaeb;--ok:#079455;--okbg:#ecfdf3;--unk:#475467;--unkbg:#f2f4f7;--hl:#fff7e6;color-scheme:light}
+ /* bars, chips and map colors print without the browser's "Background graphics" option */
+ *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
  .setd>summary,.tools,.findbus,.side,.filters .ftoggle,.actions,.mapctl,.more,#v-explore,.ttools,.tchips,select.mini,.reset,.ovnote{display:none!important}
  .app{display:block}body{background:#fff;color:#000}main{padding:0}.filters{position:static;box-shadow:none;display:flex!important}
- .view{display:block!important;break-before:page}.vh{position:static;width:auto;height:auto;clip:auto;font-size:18px;margin:0 0 8px}
- .card{break-inside:avoid;box-shadow:none}.tscroll{max-height:none;overflow:visible}.mapbox{height:420px}
+ .view{display:block!important;break-before:page}#v-overview{break-before:auto}.view.na{display:none!important}
+ .vh{position:static;width:auto;height:auto;clip:auto;font-size:18px;margin:0 0 8px}
+ .card{break-inside:avoid;box-shadow:none}.tscroll,.tscroll.short{max-height:none;overflow:visible}.mapbox{height:420px}
+ /* one column, and long tables may break across pages: a grid item taller than a page
+    with break-inside:avoid overlaps the next one in Chrome's PDF output */
+ .grid2{display:block}.grid2>.card{margin-bottom:14px}.card:has(.tscroll){break-inside:auto}
+ .tbl th{position:static}.tbl tr{break-inside:avoid}
+ .paper svg[role=img],.paper svg{max-width:100%;height:auto}
  .kpis{grid-template-columns:repeat(6,minmax(0,1fr))!important;display:grid!important}*{animation:none!important}
 }
 """
@@ -693,7 +761,7 @@ function esc(s) { return String(s === null || s === undefined ? '' : s).replace(
 function pct(a, b) { if (!b) return '–'; var x = 100 * a / b; return a && x < 1 ? '<1%' : Math.round(x) + '%'; }
 function fmtN(n) { return Number(n).toLocaleString('en-US'); }
 // row fields
-var ID = 0, BUS = 1, CT = 2, LOAD = 3, NIBR = 4, IBRS = 5, CLS = 6, MODES = 7, SCR = 8, SHARE = 9, P = 10, RT = 11, TXT = 12, ST = 13;
+var ID = 0, BUS = 1, CT = 2, LOAD = 3, NIBR = 4, IBRS = 5, CLS = 6, MODES = 7, SCR = 8, SHARE = 9, P = 10, RT = 11, TXT = 12, ST = 13, FT = 14, TRIP = 15, ANG = 16;
 var R = D.rows, N = R.length;
 var RISKY = {R: 1, C: 1, U: 1};
 var NAME = {R: 'RISKY', C: 'RISKY (confirmed)', U: 'RISKY (unresolved)', O: 'OK', P: 'OK (predicted)',
@@ -707,12 +775,36 @@ var maxIbr = R.reduce(function (m, r) { return Math.max(m, r[NIBR]); }, 0);
 var cycles = R.map(function (r) { return r[CT] === null ? null : Math.round(r[CT] * 60 * 100) / 100; });
 var ctVals = cycles.filter(function (c) { return c !== null; }).map(function (c) { return Math.ceil(c - 1e-6); })
   .filter(function (v, i, a) { return a.indexOf(v) === i; }).sort(function (a, b) { return a - b; });
+// Many clearing times (a sampled dataset): the slider snaps to the standard steps.
+var STDC = [2, 3, 5, 6, 9, 12, 18, 24, 30];
+if (ctVals.length > STDC.length) {
+  var cmin = ctVals[0], cmax = ctVals[ctVals.length - 1];
+  var lo = STDC.filter(function (v) { return v >= cmin - 1e-6; })[0], hiArr = STDC.filter(function (v) { return v >= cmax - 1e-6; });
+  ctVals = STDC.filter(function (v) { return v >= (lo === undefined ? 99 : lo) && (!hiArr.length || v <= hiArr[0]); });
+  if (!hiArr.length) ctVals.push(cmax);
+}
+var hasFT = R.some(function (r) { return r[FT] === 'S'; }) && R.some(function (r) { return r[FT] !== 'S'; });
+var FTN = {'3': 'Three-phase', S: 'Single-line-to-ground'}, FTS = {'3': '3φ', S: 'SLG'};
+var hasTrip = R.some(function (r) { return !!r[TRIP]; }) && R.some(function (r) { return !r[TRIP]; });
+var hasAng = R.some(function (r) { return r[ANG] !== null && r[ANG] !== undefined; });
+// Load levels: each value when there are a few, else 0.1-wide bins.
+var LB = (function () {
+  var v = R.map(function (r) { return r[LOAD]; }).filter(function (x) { return x !== null; });
+  var u = v.filter(function (x, i, a) { return a.indexOf(x) === i; }).sort(function (a, b) { return a - b; });
+  if (u.length < 2) return [];
+  if (u.length <= 5) return u.map(function (x) { return {lo: x - 1e-6, hi: x + 1e-6, label: x.toFixed(2) + '×'}; });
+  var out = [], a = Math.floor(u[0] * 10 + 1e-6) / 10;
+  while (a < u[u.length - 1] - 1e-9) { var b = Math.round((a + 0.1) * 10) / 10;
+    out.push({lo: a - 1e-9, hi: b + 1e-9, label: a.toFixed(2) + '–' + b.toFixed(2) + '×'}); a = b; }
+  return out;
+})();
+function loadBin(x) { if (x === null) return -1; for (var k = 0; k < LB.length; k++) if (x >= LB[k].lo && (x < LB[k].hi - 2e-9 || k === LB.length - 1 && x <= LB[k].hi)) return k; return -1; }
 var GEN = {}; D.gens.forEach(function (b) { GEN[b] = 1; });
 var IBRHV = {}; D.ibr_hv.forEach(function (b) { IBRHV[b] = 1; });
 
 /* ---------------- state ---------------- */
-var F = {ibr: {}, ct: ctVals.length ? ctVals.length - 1 : 0, out: '', mode: ''};
-function resetF() { F.ibr = {}; for (var k = 0; k <= maxIbr; k++) F.ibr[k] = true; F.ct = ctVals.length ? ctVals.length - 1 : 0; F.out = ''; F.mode = ''; }
+var F = {ibr: {}, ct: ctVals.length ? ctVals.length - 1 : 0, out: '', mode: '', ft: '', load: '', trip: ''};
+function resetF() { F.ibr = {}; for (var k = 0; k <= maxIbr; k++) F.ibr[k] = true; F.ct = ctVals.length ? ctVals.length - 1 : 0; F.out = ''; F.mode = ''; F.ft = ''; F.load = ''; F.trip = ''; }
 resetF();
 var view = 'overview', selBus = null, color = {o: 'risky', m: 'risky'}, sortS = {k: null, asc: true}, shown = 100, openRow = null;
 function inOut(c) {
@@ -727,6 +819,10 @@ function keep(r, i) {
   if (ctVals.length && cycles[i] !== null && cycles[i] > ctVals[F.ct] + 1e-6) return false;
   if (!inOut(r[CLS])) return false;
   if (F.mode && r[MODES].indexOf(F.mode) < 0) return false;
+  if (F.ft && r[FT] !== F.ft) return false;
+  if (F.load !== '' && loadBin(r[LOAD]) !== +F.load) return false;
+  if (F.trip === 'n' && r[TRIP]) return false;
+  if (F.trip === 't' && !r[TRIP]) return false;
   return true;
 }
 var FI = [];   // indices of filtered rows
@@ -747,6 +843,8 @@ function available(k) {
   return true;
 }
 var V = VIEWS.filter(function (v) { return available(v[0]); });
+// Views with nothing to show are left out of printouts (no empty pages).
+VIEWS.forEach(function (v) { var s = document.getElementById('v-' + v[0]); if (s) s.classList.toggle('na', !available(v[0])); });
 var SHORT = {overview: 'Overview', map: 'Map', scen: 'Scenarios', modes: 'Failure modes', rt: 'Ride-through', traj: 'Trajectories',
              eac: 'Equal-area', model: 'ML model', cct: 'CCT', explore: 'Explorer', method: 'Method'};
 function badge(k) {
@@ -808,8 +906,12 @@ function initFilters() {
   $('#f-out').innerHTML = o.map(function (x) { return '<option value="' + x[0] + '">' + x[1] + '</option>'; }).join('');
   $('#f-out').onchange = function () { F.out = this.value; update(); };
   $('#f-mode').onchange = function () { F.mode = this.value; update(); };
+  if (hasFT) $('#f-ft').onchange = function () { F.ft = this.value; update(); }; else $('#g-ft').hidden = true;
+  if (hasTrip) $('#f-trip').onchange = function () { F.trip = this.value; update(); }; else $('#g-trip').hidden = true;
+  if (LB.length) { $('#f-load').innerHTML = '<option value="">All</option>' + LB.map(function (b, k) { return '<option value="' + k + '">' + b.label + '</option>'; }).join('');
+    $('#f-load').onchange = function () { F.load = this.value; update(); }; } else $('#g-load').hidden = true;
   $('#freset').onclick = function () { resetF(); $$('#f-ibr .chip').forEach(function (c) { c.setAttribute('aria-pressed', 'true'); });
-    ct.value = F.ct; $('#f-out').value = ''; $('#f-mode').value = ''; update(); };
+    ct.value = F.ct; $('#f-out').value = ''; $('#f-mode').value = ''; $('#f-ft').value = ''; $('#f-load').value = ''; $('#f-trip').value = ''; update(); };
   $('#ftoggle').onclick = function () { var f = $('#filters'); f.classList.toggle('open'); this.setAttribute('aria-expanded', f.classList.contains('open')); };
 }
 function ctLabel() { if (!ctVals.length) return ''; var c = ctVals[F.ct]; return 'up to ' + c + ' cycle' + (c === 1 ? '' : 's') + ' (' + Math.round(c / 60 * 1000) + ' ms)'; }
@@ -820,6 +922,9 @@ function filterSummary() {
   if (ctVals.length > 1) p.push('≤ ' + ctVals[F.ct] + ' cycles');
   if (F.out) p.push($('#f-out').selectedOptions[0].text);
   if (F.mode) p.push(MODEN[F.mode]);
+  if (F.ft) p.push(FTN[F.ft]);
+  if (F.load !== '') p.push('Load ' + LB[+F.load].label);
+  if (F.trip) p.push(F.trip === 't' ? 'Branch opened' : 'Network restored');
   p.push(fmtN(FI.length) + ' of ' + fmtN(N));
   return p.join(' · ');
 }
@@ -1082,18 +1187,23 @@ function shortReason(r) {
 var COLS = [['id', 'Scenario'], ['v', 'Verdict']];
 if (hasPred) COLS.push(['src', 'Source']);
 if (hasP) COLS.push(['p', 'P(RISKY)']);
-COLS = COLS.concat([['bus', 'Bus'], ['ct', 'Clearing'], ['ibrs', 'IBRs'], ['share', 'IBR share'], ['scr', 'Lowest SCR']]);
+COLS = COLS.concat([['bus', 'Bus']]);
+if (hasFT) COLS.push(['ft', 'Fault']);
+if (hasTrip) COLS.push(['trip', 'Opened']);
+COLS = COLS.concat([['ct', 'Clearing'], ['ibrs', 'IBRs'], ['share', 'IBR share'], ['scr', 'Lowest SCR']]);
+if (LB.length) COLS.push(['load', 'Load']);
 if (hasRT) COLS.push(['rt', 'Ride-through use']);
+if (hasAng) COLS.push(['ang', 'Angle use']);
 COLS = COLS.concat([['load', 'Load'], ['why', 'Why']]);
 var ORDER = {U: 0, C: 1, R: 2, Q: 3, N: 4, P: 5, O: 6};
 function sval(i, k) { var r = R[i];
   switch (k) { case 'id': return r[ID]; case 'v': return ORDER[r[CLS]]; case 'src': return 'PQN'.indexOf(r[CLS]) >= 0 ? 1 : 0;
     case 'p': return r[P]; case 'bus': return r[BUS]; case 'ct': return r[CT]; case 'ibrs': return r[NIBR]; case 'share': return r[SHARE];
-    case 'scr': return r[SCR]; case 'rt': return r[RT]; case 'load': return r[LOAD]; default: return ''; } }
+    case 'scr': return r[SCR]; case 'rt': return r[RT]; case 'load': return r[LOAD]; case 'ft': return r[FT]; case 'trip': return r[TRIP]; case 'ang': return r[ANG]; default: return ''; } }
 function scenRows() {
   var q = ($('#q').value || '').trim().toLowerCase();
   var idx = FI.filter(function (i) { if (!q) return true; var r = R[i];
-    var hay = (r[ID] + ' bus ' + r[BUS] + ' ' + r[IBRS] + ' ' + NAME[r[CLS]] + ' ' + (r[TXT] >= 0 ? D.texts[r[TXT]] : '')).toLowerCase();
+    var hay = (r[ID] + ' bus ' + r[BUS] + ' ' + r[IBRS] + ' ' + NAME[r[CLS]] + ' ' + FTS[r[FT]] + ' ' + FTN[r[FT]] + ' ' + (r[TRIP] ? 'opened ' + r[TRIP] : '') + ' ' + (r[TXT] >= 0 ? D.texts[r[TXT]] : '')).toLowerCase();
     return q.split(/\s+/).every(function (w) { return hay.indexOf(w) >= 0; }); });
   if (sortS.k) idx.sort(function (a, b) { var x = sval(a, sortS.k), y = sval(b, sortS.k);
     if (x === null || x === '') return 1; if (y === null || y === '') return -1;
@@ -1109,28 +1219,31 @@ function cell(i, k) { var r = R[i];
     case 'src': return 'PQN'.indexOf(r[CLS]) >= 0 ? 'predicted' : 'simulated';
     case 'p': return r[P] === null ? '' : r[P].toFixed(3);
     case 'bus': return r[BUS] === null ? '' : r[BUS];
-    case 'ct': return r[CT] === null ? '' : Math.round(r[CT] * 1000) + ' ms <span class="note">(' + (Math.round(cycles[i] * 10) / 10) + ' c)</span>';
+    case 'ct': return r[CT] === null ? '' : '<span class="nw">' + Math.round(r[CT] * 1000) + ' ms <span class="note">(' + (Math.round(cycles[i] * 10) / 10) + ' c)</span></span>';
     case 'ibrs': return r[IBRS] ? r[IBRS].split(';').map(function (x) { return '<span class="gchip">' + esc(x) + '</span>'; }).join('') : '<span class="note">none</span>';
     case 'share': return r[SHARE] === null ? '' : Math.round(r[SHARE] * 100) + '%';
     case 'scr': return r[SCR] === null || r[SCR] >= 99 ? '' : r[SCR].toFixed(2);
     case 'rt': return r[RT] === null ? '' : (r[RT] >= 1e8 ? '<b class="bad">exposed</b>' : '<span class="' + (r[RT] > 1 ? 'bad' : r[RT] >= 0.8 ? 'warn' : '') + '">' + Math.round(r[RT] * 100) + '%</span>');
     case 'load': return r[LOAD] === null ? '' : r[LOAD].toFixed(2) + '×';
+    case 'ft': return '<abbr title="' + FTN[r[FT]] + '">' + FTS[r[FT]] + '</abbr>';
+    case 'trip': return r[TRIP] ? '<span class="nw">' + esc(r[TRIP]) + '</span>' : '<span class="note">none</span>';
+    case 'ang': return r[ANG] === null || r[ANG] === undefined ? '' : (r[ANG] >= 1e8 ? '<b class="bad">lost step</b>' : '<span class="' + (r[ANG] > 1 ? 'bad' : r[ANG] >= 0.8 ? 'warn' : '') + '">' + Math.round(r[ANG] * 100) + '%</span>');
     case 'why': return esc(shortReason(r));
   } return ''; }
 function scenTable() {
   var idx = scenRows(), n = idx.length;
   $('#scount').textContent = fmtN(n) + ' scenario' + (n === 1 ? '' : 's') + (n > shown ? ' · showing ' + fmtN(Math.min(shown, n)) : '');
   var head = '<thead><tr>' + COLS.map(function (c) { var s = sortS.k === c[0] ? (sortS.asc ? 'ascending' : 'descending') : 'none';
-    return '<th class="' + (/^(p|bus|ct|share|scr|rt|load)$/.test(c[0]) ? 'num' : '') + '" aria-sort="' + s + '">' + (c[0] === 'why' ? c[1] : '<button type="button" data-k="' + c[0] + '">' + c[1] + '</button>') + '</th>'; }).join('') + '</tr></thead>';
+    return '<th class="' + (/^(p|bus|ct|share|scr|rt|load|ang)$/.test(c[0]) ? 'num' : '') + '" aria-sort="' + s + '">' + (c[0] === 'why' ? c[1] : '<button type="button" data-k="' + c[0] + '">' + c[1] + '</button>') + '</th>'; }).join('') + '</tr></thead>';
   var body = idx.slice(0, shown).map(function (i) { var r = R[i];
     var tr = '<tr class="click" data-i="' + i + '" tabindex="0">' + COLS.map(function (c) {
-      return '<td data-l="' + c[1] + '" class="c-' + c[0] + (/^(p|bus|ct|share|scr|rt|load)$/.test(c[0]) ? ' num' : '') + (c[0] === 'why' ? ' why' : '') + '">' + cell(i, c[0]) + '</td>'; }).join('') + '</tr>';
+      return '<td data-l="' + c[1] + '" class="c-' + c[0] + (/^(p|bus|ct|share|scr|rt|load|ang)$/.test(c[0]) ? ' num' : '') + (c[0] === 'why' ? ' why' : '') + '">' + cell(i, c[0]) + '</td>'; }).join('') + '</tr>';
     if (openRow === r[ID]) tr += detailRow(i);
     return tr; }).join('');
   $('#stab').innerHTML = head + '<tbody>' + body + '</tbody>';
   $('#smore').hidden = n <= shown;
   $$('#stab th button').forEach(function (b) { b.onclick = function () { var k = b.getAttribute('data-k');
-    if (sortS.k === k) { if (!sortS.asc) { sortS.k = null; } else sortS.asc = false; } else { sortS.k = k; sortS.asc = !/^(v|p|ct|share|rt)$/.test(k); }
+    if (sortS.k === k) { if (!sortS.asc) { sortS.k = null; } else sortS.asc = false; } else { sortS.k = k; sortS.asc = !/^(v|p|ct|share|rt|ang)$/.test(k); }
     scenTable(); }; });
   $$('#stab tr.click').forEach(function (t) { var f = function () { var id = R[+t.getAttribute('data-i')][ID]; openRow = openRow === id ? null : id; scenTable(); };
     t.onclick = function (e) { if (e.target.closest('button')) return; f(); }; t.onkeydown = function (e) { if (e.key === 'Enter') f(); }; });
@@ -1144,9 +1257,28 @@ function detailRow(i) { var r = R[i], t = r[TXT] >= 0 ? D.texts[r[TXT]] : '';
 
 /* ---------------- failure modes ---------------- */
 function modesView() {
-  var cb = [[0, 4, '< 4'], [4, 6.5, '4–6'], [6.5, 9.5, '7–9'], [9.5, 12.5, '10–12'], [12.5, 15.5, '13–15'], [15.5, 99, '16 +']];
-  colChart('#c-ct', group(function (r, i) { var c = cycles[i]; if (c === null) return null;
-    for (var k = 0; k < cb.length; k++) if (c >= cb[k][0] && c < cb[k][1]) return k; return null; }, cb.map(function (x) { return x[2] + ' c'; })));
+  // Clearing time grouped by the nearest standard step (2, 3, 5, 6, 9, 12, 18, 24, 30 cycles).
+  var cb = [[0, 2.5, '2'], [2.5, 4, '3'], [4, 5.5, '5'], [5.5, 7.5, '6'], [7.5, 10.5, '9'], [10.5, 15, '12'], [15, 21, '18'], [21, 27, '24'], [27, 999, '30']];
+  var ctg = group(function (r, i) { var c = cycles[i]; if (c === null) return null;
+    for (var k = 0; k < cb.length; k++) if (c >= cb[k][0] && c < cb[k][1]) return k; return null; }, cb.map(function (x) { return x[2] + ' c'; }));
+  while (ctg.length > 1 && !ctg[0].n) ctg.shift();
+  while (ctg.length > 1 && !ctg[ctg.length - 1].n) ctg.pop();
+  colChart('#c-ct', ctg);
+  $('#card-ft').hidden = !hasFT; $('#card-modeft').hidden = !hasFT; $('#card-load').hidden = !LB.length;
+  $('#card-trip').hidden = !hasTrip; $('#card-ang').hidden = !hasAng;
+  $('#ftload').hidden = !hasFT && !LB.length && !hasTrip && !hasAng;
+  if (hasTrip) colChart('#c-trip', group(function (r) { return r[TRIP] ? 1 : 0; }, ['Network restored', 'Branch opened']));
+  if (hasAng) { var ab = [[0, 0.5, '< 50%'], [0.5, 0.8, '50–80%'], [0.8, 1.0000001, '80–100%'], [1.0000001, 1e12, '> 100%']];
+    colChart('#c-ang', group(function (r) { var a = r[ANG]; if (a === null || a === undefined) return null;
+      for (var k = 0; k < ab.length; k++) if (a >= ab[k][0] && a < ab[k][1]) return k; return null; }, ab.map(function (x) { return x[2]; }))); }
+  if (hasFT) colChart('#c-ft', group(function (r) { return r[FT] === 'S' ? 1 : 0; }, ['Three-phase', 'Single-line-to-ground']));
+  if (LB.length) colChart('#c-load', group(function (r) { return loadBin(r[LOAD]); }, LB.map(function (b) { return b.label; })));
+  if (hasFT) $('#modetab2').innerHTML = '<thead><tr><th>Fault type</th><th class="num">Scenarios</th><th class="num">RISKY</th>' + ['r', 'a', 'v', 'f'].map(function (m) { return '<th class="num">' + MODEN[m] + '</th>'; }).join('') + '<th class="num">Unresolved</th></tr></thead><tbody>' +
+    ['3', 'S'].map(function (t) { var g = FI.filter(function (i) { return R[i][FT] === t; }), n = g.length;
+      function c(fn) { return g.filter(function (i) { return fn(R[i]); }).length; }
+      return '<tr><td>' + FTN[t] + '</td><td class="num">' + fmtN(n) + '</td><td class="num">' + pct(c(function (r) { return RISKY[r[CLS]]; }), n) + '</td>' +
+        ['r', 'a', 'v', 'f'].map(function (m) { return '<td class="num">' + pct(c(function (r) { return r[MODES].indexOf(m) >= 0; }), n) + '</td>'; }).join('') +
+        '<td class="num">' + pct(c(function (r) { return r[CLS] === 'U'; }), n) + '</td></tr>'; }).join('') + '</tbody>';
   var sb = [0, 0.1, 0.2, 0.3, 0.4, 0.6, 1.01], sl = ['0–10%', '10–20%', '20–30%', '30–40%', '40–60%', '60%+'];
   var shg = group(function (r) { if (r[SHARE] === null) return null; for (var k = 0; k < sb.length - 1; k++) if (r[SHARE] >= sb[k] && r[SHARE] < sb[k + 1]) return k; return null; }, sl);
   while (shg.length > 1 && !shg[shg.length - 1].n) shg.pop();
@@ -1249,6 +1381,8 @@ function methodView() {
     '<li><b>RISKY (confirmed)</b>: ANDES could not solve the bolted fault, and a slightly milder fault is already RISKY. <b>RISKY (unresolved)</b>: the milder fault did not settle it; the outcome is unknown and needs a detailed study (commercial RMS or EMT). The tool never turns a case it could not solve into OK.</li>' +
     '<li><b>Ride-through exposure</b>: time an IBR spent outside the must-ride-through region at its high-side bus. PRC-029-1 and PRC-029-2 have the same Tables 2 and 3. ' + (D.counting ? 'Counting: ' + esc(D.counting.replace('_', ' ')) + '.' : '') + '</li>' +
     (hasRT ? '<li><b>Ride-through use</b>: the largest share of an allowed time used in any band. 80% to 100% is a near miss.</li>' : '') +
+    (hasAng ? '<li><b>Angle use</b>: the largest rotor-angle spread as a share of the angle limit, a simple stability margin. 80% to 100% is a near miss; for a run stopped on the limit it is the spread when the run stopped.</li>' : '') +
+    (hasTrip ? '<li><b>Opened</b>: the branch opened when the fault was cleared (a fault on that branch next to the bus). Without it the network is restored after clearing.</li>' : '') +
     '<li><b>Filters</b> only choose which scenarios are counted; no result is recalculated.</li></ul>' +
     (D.ov_note ? '<h3>Datasets</h3><p>' + D.ov_note + '</p>' : '') +
     '<h3>This run</h3><ul><li>Case: ' + esc(D.case) + ' · ' + fmtN(N) + ' scenarios</li><li>Criteria: ' + esc(D.criteria) + '</li>' +
@@ -1260,15 +1394,19 @@ function methodView() {
 /* ---------------- CSV + print ---------------- */
 function doCsv() {
   var idx = view === 'scen' ? scenRows() : FI;
-  var head = ['scenario_id', 'verdict', 'fault_bus', 'clear_time_s', 'ibrs', 'n_ibr', 'ibr_share', 'scr_min', 'load_scale', 'p_risky', 'rt_ratio_max', 'failure_modes', 'reasons'];
+  var head = ['scenario_id', 'verdict', 'fault_bus', 'fault_type', 'trip_branch', 'clear_time_s', 'ibrs', 'n_ibr', 'ibr_share', 'scr_min', 'load_scale', 'p_risky', 'rt_ratio_max', 'failure_modes', 'reasons'];
   var lines = [head.join(',')].concat(idx.map(function (i) { var r = R[i];
-    return [r[ID], NAME[r[CLS]], r[BUS], r[CT], r[IBRS], r[NIBR], r[SHARE], r[SCR], r[LOAD], r[P], r[RT] !== null && r[RT] >= 1e8 ? 'inf' : r[RT],
+    return [r[ID], NAME[r[CLS]], r[BUS], r[FT] === 'S' ? 'slg' : '3ph', r[TRIP], r[CT], r[IBRS], r[NIBR], r[SHARE], r[SCR], r[LOAD], r[P], r[RT] !== null && r[RT] >= 1e8 ? 'inf' : r[RT],
             r[MODES].split('').map(function (m) { return MODEN[m]; }).join('; '), r[TXT] >= 0 ? D.texts[r[TXT]] : '']
       .map(function (v) { v = v === null || v === undefined ? '' : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }).join(','); }));
   var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([lines.join('\n')], {type: 'text/csv'}));
   a.download = 'ibr_faultscreen_scenarios.csv'; document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
 }
-function doPrint() { ['overview', 'map', 'scen', 'modes', 'rt', 'model', 'cct', 'method'].forEach(function (k) { if (available(k)) drawView(k); }); window.print(); }
+function drawAll() { ['overview', 'map', 'scen', 'modes', 'rt', 'model', 'cct', 'method'].forEach(function (k) { if (available(k)) drawView(k); });
+  if (TR && window.trRedraw) window.trRedraw(false); }
+function doPrint() { drawAll(); window.print(); }
+// The browser's own print command (Ctrl+P) needs every view drawn too.
+window.addEventListener('beforeprint', drawAll);
 
 /* ---------------- draw ---------------- */
 var drawn = {};
@@ -1300,6 +1438,7 @@ $('#foot').innerHTML = 'Screening only · IBR-FaultScreen v' + esc(D.version) + 
 (function () {
   var c = [['Case', D.case], ['Scenarios', fmtN(N)], ['Criteria', D.criteria]];
   if (D.counting) c.push(['Ride-through counting', D.counting.replace('_', ' ')]);
+  (D.run || []).forEach(function (x) { c.push(x); });
   if (D.andes) c.push(['Simulator', 'ANDES ' + D.andes]);
   $('#setchips').innerHTML = c.map(function (x) { return '<span>' + esc(x[0]) + ': <b>' + esc(x[1]) + '</b></span>'; }).join('');
 })();

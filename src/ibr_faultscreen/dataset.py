@@ -40,8 +40,8 @@ class SamplingPlan:
     n: int = 200
     seed: int = 2026
     case: str = "ieee39"
-    load_range: tuple = (0.9, 1.1)
-    clear_range_s: tuple = (0.05, 0.30)        # 3 to 18 cycles at 60 Hz
+    load_range: tuple = (0.70, 1.10)
+    clear_range_s: tuple = (2 / 60, 30 / 60)   # 2 to 30 cycles at 60 Hz
     fault_buses: tuple = tuple(range(1, 30))   # 39-bus network buses (not generator buses)
     ibr_gens: tuple = (1, 2, 3, 4, 5, 6, 7, 8, 9)   # generator 10 is the slack
     max_ibrs: int = 4
@@ -49,6 +49,39 @@ class SamplingPlan:
     fault_x_pu: float = 1e-4                   # bolted (see the milder-fault check)
     t_end: float = 6.0
     ibr_profile: str | None = None             # None = case.DEFAULT_IBR_PROFILE
+    #: Share of single-line-to-ground faults (the rest are three-phase). The
+    #: fault types are drawn from their own random stream, so with slg_share = 0
+    #: the same seed gives the same scenarios as releases before 0.5.0.
+    slg_share: float = 0.5
+    #: Sequence-data YAML for SLG faults (None: the package default).
+    sequence_data: str | None = None
+    #: Share of faults cleared by opening a branch at the faulted bus (chosen at
+    #: random among case.trip_candidates); the rest are cleared without a
+    #: topology change. Drawn from its own random stream, like the fault types.
+    trip_share: float = 2 / 3
+
+    def __post_init__(self):
+        if not 0.0 <= self.slg_share <= 1.0:
+            raise ValueError("slg_share must be between 0 and 1")
+        if not 0.0 <= self.trip_share <= 1.0:
+            raise ValueError("trip_share must be between 0 and 1")
+        lo, hi = self.load_range
+        if not 0 < lo <= hi:
+            raise ValueError("load range must be positive, low <= high")
+        clo, chi = self.clear_range_s
+        if not 0 < clo <= chi:
+            raise ValueError("clearing-time range must be positive, low <= high")
+
+
+#: The standard clearing times of 0.5.0, in cycles at 60 Hz. Sampled clearing
+#: times are continuous; each row also records the nearest standard value
+#: (`clear_cycles_nearest`) so the dashboard can filter on these steps.
+STANDARD_CLEAR_CYCLES = (2, 3, 5, 6, 9, 12, 18, 24, 30)
+
+
+def nearest_standard_cycles(clear_time_s: float, fn_hz: float = 60.0) -> int:
+    c = clear_time_s * fn_hz
+    return min(STANDARD_CLEAR_CYCLES, key=lambda s: (abs(s - c), s))
 
 
 def _lhs(rng, n, d):
@@ -67,6 +100,20 @@ def sample_scenarios(plan: SamplingPlan = SamplingPlan()) -> list[Scenario]:
     clo, chi = plan.clear_range_s
     buses = list(plan.fault_buses)
     order = np.concatenate([rng.permutation(buses) for _ in range(plan.n // len(buses) + 1)])
+    # Fault types: an exact split (rounded), shuffled with a separate stream.
+    n_slg = int(round(plan.slg_share * plan.n))
+    kinds = np.array(["slg"] * n_slg + ["3ph"] * (plan.n - n_slg))
+    np.random.default_rng([plan.seed, 1]).shuffle(kinds)
+    # Line trips: an exact share (rounded), shuffled, and a random branch at the bus.
+    n_trip = int(round(plan.trip_share * plan.n))
+    trips = np.array([True] * n_trip + [False] * (plan.n - n_trip))
+    trng = np.random.default_rng([plan.seed, 2])
+    trng.shuffle(trips)
+    cands = {}
+    if n_trip:
+        from .case import read_case, trip_candidates
+        sheets = read_case(plan.case)
+        cands = {b: [c[1] for c in trip_candidates(sheets, b)] for b in set(plan.fault_buses)}
     out = []
     for i in range(plan.n):
         k = int(rng.integers(0, plan.max_ibrs + 1))
@@ -75,11 +122,16 @@ def sample_scenarios(plan: SamplingPlan = SamplingPlan()) -> list[Scenario]:
                              profile=plan.ibr_profile)
                      for g in gens)
         ct = round(float(clo + u[i, 1] * (chi - clo)), 4)
+        bus = int(order[i])
+        trip = None
+        if trips[i] and cands.get(bus):
+            trip = cands[bus][int(trng.integers(0, len(cands[bus])))]
         out.append(Scenario(
             scenario_id=f"S{i + 1:05d}", case=plan.case,
             load_scale=round(float(lo + u[i, 0] * (hi - lo)), 4), ibrs=ibrs,
-            fault=FaultSpec(bus=int(order[i]), clear_time=ct, x_pu=plan.fault_x_pu),
-            t_end=plan.t_end))
+            fault=FaultSpec(bus=bus, clear_time=ct, kind=str(kinds[i]),
+                            x_pu=plan.fault_x_pu if kinds[i] == "3ph" else 0.0, trip=trip),
+            t_end=plan.t_end, sequence_data=plan.sequence_data))
     return out
 
 
@@ -93,8 +145,13 @@ def scenario_to_dict(sc: Scenario) -> dict:
             "ibrs": ";".join(f"{i.gen}:{i.kind}" for i in sc.ibrs),
             "ibr_profile": ";".join(sorted({i.profile or _default_profile() for i in sc.ibrs})),
             "fault_bus": None if sc.fault is None else sc.fault.bus,
+            "fault_type": None if sc.fault is None else sc.fault.kind,
+            "trip_branch": "" if sc.fault is None or not sc.fault.trip else sc.fault.trip,
             "clear_time_s": None if sc.fault is None else sc.fault.clear_time,
-            "fault_x_pu": None if sc.fault is None else sc.fault.x_pu, "t_end_s": sc.t_end}
+            "clear_cycles_nearest": None if sc.fault is None
+            else nearest_standard_cycles(sc.fault.clear_time),
+            "fault_x_pu": None if sc.fault is None else sc.fault.x_pu, "t_end_s": sc.t_end,
+            "sequence_data": sc.sequence_data or "", "load_model": sc.load_model}
 
 
 # ------------------------------------------------------------------ one scenario
@@ -119,6 +176,8 @@ def evaluate(sc: Scenario, settings: CriteriaSettings) -> dict:
     for k, v in lab.flags.items():
         row[f"flag_{k}"] = "" if v is None else int(v)
     row["rt_ratio_max"] = summ["rt_ratio_max"]
+    row["angle_spread_max_deg"] = summ["angle_spread_max_deg"]
+    row["angle_ratio"] = summ["angle_ratio"]
     row.update({"fault_residual_pu": result.fault_residual_pu,
                 "diagnostic_runs": result.summary()["diagnostic_runs"],
                 "reasons": summ["reasons"], "message": result.message,
@@ -187,9 +246,10 @@ class RunSummary:
 def _fields():
     from .features import FEATURES
     from .label import LABELS
-    base = ["scenario_id", "case", "load_scale", "ibrs", "ibr_profile", "fault_bus", "clear_time_s",
-            "fault_x_pu", "t_end_s", "status", "label", "risky", "resolution"]
-    return (base + [f"flag_{k}" for k in LABELS] + ["rt_ratio_max"]
+    base = ["scenario_id", "case", "load_scale", "ibrs", "ibr_profile", "fault_bus", "fault_type",
+            "trip_branch", "clear_time_s", "clear_cycles_nearest", "fault_x_pu", "t_end_s", "sequence_data", "load_model",
+            "status", "label", "risky", "resolution"]
+    return (base + [f"flag_{k}" for k in LABELS] + ["rt_ratio_max", "angle_spread_max_deg", "angle_ratio"]
             + [f for f in FEATURES if f not in base]
             + ["pf_converged", "scr_by_ibr", "fault_residual_pu", "diagnostic_runs",
                "reasons", "message", "feature_error", "andes_version"] + list(RUNTIME_COLUMNS))

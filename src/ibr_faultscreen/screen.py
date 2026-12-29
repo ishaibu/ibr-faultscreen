@@ -43,7 +43,16 @@ class ScreenRow:
 
     def summary(self) -> dict:
         sl = self.sim_labels
+        f = self.scenario.fault
         return {"scenario_id": self.scenario.scenario_id, "p_risky": round(self.p_risky, 4),
+                "fault_type": "" if f is None else f.kind,
+                "trip_branch": "" if f is None or not f.trip else f.trip,
+                "clear_time_s": "" if f is None else f.clear_time,
+                "load_model": self.scenario.load_model,
+                "sequence_data": self.scenario.sequence_data or "",
+                "angle_spread_max_deg": "" if sl is None or sl.angle_max_deg is None
+                else round(float(sl.angle_max_deg), 2),
+                "angle_ratio": "" if sl is None else format_ratio(sl.angle_ratio),
                 "predicted": self.predicted, "verdict": self.verdict, "source": self.source,
                 "agrees": "" if sl is None else ("yes" if (sl.risky == (self.predicted == "RISKY"))
                                                  else "no"),
@@ -80,7 +89,8 @@ def screen(candidates: list[Scenario], bundle: ModelBundle, settings: CriteriaSe
     hard_rate = (solver_hard_rate if solver_hard_rate is not None else
                  (bundle.meta or {}).get("solver_hard_rate", SOLVER_HARD_RATE))
     feats = [compute_features(sc) for sc in candidates]
-    X = np.array([[f[c] for c in FEATURES] for f in feats], float)
+    cols = getattr(bundle, "features", None) or FEATURES
+    X = np.array([[f.get(c, np.nan) for c in cols] for f in feats], float)
     p = bundle.predict_proba(X)
     order = np.argsort(-p, kind="stable")
     rows = []

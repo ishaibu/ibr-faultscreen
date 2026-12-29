@@ -39,7 +39,9 @@ HALO_SHARE = 0.6            # buses at or above this RISKY share get a pulsing h
 LIMITS = [
     "Screening only: it ranks contingencies for detailed study and does not replace an "
     "interconnection study.",
-    "RMS positive-sequence simulation (ANDES): no EMT effects, balanced faults only.",
+    "RMS positive-sequence simulation (ANDES): no EMT effects. Single-line-to-ground faults "
+    "use the positive-sequence equivalent (shunt Z2 + Z0 + 3 Zf) with assumed sequence data; "
+    "IBRs inject no negative-sequence current.",
     "Generic WECC IBR models (REGCA1/REECA1/REPCA1), not a specific manufacturer.",
     "Results depend on the criteria file; check its sources before relying on a verdict.",
 ]
@@ -369,6 +371,7 @@ def normalize_rows(rows):
             r["ibr_pct"] = round(r["ibr_share"] * 100, 1)
         if isinstance(r.get("scr_min"), float) and r["scr_min"] >= 99:
             r["scr_min"] = ""
+        r["fault_kind"] = "SLG" if str(r.get("fault_type") or "").lower() == "slg" else "3φ"
         out.append(r)
     return out
 
@@ -452,8 +455,12 @@ def build_report(rows, out_path, *, title="IBR-FaultScreen report", case="ieee39
                 + _map_svg(layout, edges, gen_buses, ibr_hv, last, tall=True))
 
     top = [r for r in rows if r["risky"]][:5]
+    from .dashboard import run_settings
+    settings_html = " · ".join(f"{_e(k)}: <b>{_e(v)}</b>" for k, v in run_settings(rows))
     top_items = "".join(
-        f"<li><b>{_e(r['scenario_id'])}</b>: fault at bus {_e(r.get('fault_bus'))}, cleared in "
+        f"<li><b>{_e(r['scenario_id'])}</b>: {'single-line-to-ground ' if r['fault_kind'] == 'SLG' else ''}"
+        f"fault at bus {_e(r.get('fault_bus'))}"
+        f"{', cleared by opening ' + _e(r.get('trip_branch')) + ' in ' if r.get('trip_branch') else ', cleared in '}"
         f"{_e(r.get('clear_ms'))} ms with {_e(r.get('n_ibr'))} IBR(s). "
         f"<span class='muted'>{_e(_short(r.get('reasons') or r.get('why') or ''))}</span></li>"
         for r in top) or "<li>No RISKY scenarios.</li>"
@@ -469,7 +476,12 @@ def build_report(rows, out_path, *, title="IBR-FaultScreen report", case="ieee39
     cols = [("Scenario", "scenario_id"), ("Verdict", "verdict"), ("Source", "source")]
     if has_p:
         cols.append(("P(RISKY)", "p_risky"))
-    cols += [("Fault bus", "fault_bus"), ("Clearing (ms)", "clear_ms"), ("IBRs", "ibrs"),
+    cols += [("Fault bus", "fault_bus")]
+    if any(r["fault_kind"] == "SLG" for r in rows):
+        cols.append(("Fault", "fault_kind"))
+    if any(str(r.get("trip_branch") or "").strip() for r in rows):
+        cols.append(("Opened", "trip_branch"))
+    cols += [("Clearing (ms)", "clear_ms"), ("IBRs", "ibrs"),
              ("IBR share (%)", "ibr_pct"), ("Lowest SCR", "scr_min"), ("Load ×", "load_scale"),
              ("Why", "reasons")]
     table = _table(rows, cols, limit=table_limit, linked=set(traces or ()))
@@ -707,8 +719,9 @@ footer a {{ color:var(--teal-d); text-decoration:underline; text-underline-offse
 @keyframes pulse {{ 0% {{ transform:scale(1); opacity:.75; }} 100% {{ transform:scale(2.4); opacity:0; }} }}
 @keyframes grow {{ from {{ width:0; }} }}
 @media (prefers-reduced-motion: reduce) {{ *, *::before, *::after {{ animation:none !important; transition:none !important; }} }}
-@media print {{ :root, :root[data-theme=dark] {{ --ink:#1d2939; --ink2:#5d6b7e; --line:#e4e7ec; --head:#101828; --bg:#fff; --soft:#eef7f7;
+@media print {{ :root:not(#_print), :root:not(#_print)[data-theme=dark] {{ --ink:#1d2939; --ink2:#5d6b7e; --line:#e4e7ec; --head:#101828; --bg:#fff; --soft:#eef7f7;
   --card:#f8f9fb; --hover:#f8f9fb; --edge:#98a2b3; --bad:#d92d20; --warn:#dc6803; --good:#079455; --badbg:#fef3f2; --warnbg:#fffaeb; --goodbg:#ecfdf3; color-scheme:light; }}
+  * {{ -webkit-print-color-adjust:exact; print-color-adjust:exact; }}
   .theme, .mapctl, .ttools, .tabletools, .tchips {{ display:none; }} * {{ animation:none !important; }}
   .tablewrap {{ max-height:none; overflow:visible; }} }}
 </style></head>
@@ -731,6 +744,7 @@ not replace an interconnection study. {_e(dataset_note)}</p>
 <div class="kpi"><span>Unresolved (detailed study)</span><b class="{'warn' if n_unres else ''}">{n_unres}</b></div>
 <div class="kpi"><span>Verified by simulation</span><b>{n - n_pred} of {n}</b></div>
 </div>
+<p class="muted small"><b>Settings used:</b> {settings_html}</p>
 <p><b>Riskiest fault locations:</b> {_e(worst_txt)}.</p>
 <p><b>Top risks:</b></p><ol>{top_items}</ol>
 <p><b>What to study next:</b> run detailed studies (commercial RMS and, where IBRs are close to the fault or the SCR is low, EMT) for the top-ranked scenarios and every "unresolved" one.</p>

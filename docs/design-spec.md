@@ -53,14 +53,25 @@ them.
   Attachment 1 note 7 (`per_band` or `nested`).
 - PRC-029-2 noted (same Tables 2 and 3 as PRC-029-1).
 
-**Later (not in v0.3)**
+**Added in v0.5**
+- Single-line-to-ground (SLG) faults through the positive-sequence equivalent
+  (shunt Z2 + Z0 + 3Zf), with sequence networks built from the case and a
+  replaceable sequence-data file (§7a).
+- Per-phase ride-through check for SLG faults (PRC-029 Attachment 1 note 5).
+- Faults cleared by opening a branch at the faulted bus (§6), and a rotor-angle
+  stability margin (`angle_ratio`).
+- Load range 0.70–1.10 × base, clearing times 2–30 cycles, a load-model option,
+  candidate screening models compared over repeated runs.
+
+**Later (not in v0.5)**
 - A settings file per IBR (study settings vs. as-left settings), and comparing two
   runs side by side.
-- Single-line-to-ground (SLG) equivalent faults.
+- Breaker failure (delayed clearing), reclosing, and damping of post-fault
+  oscillations.
 - Grid-forming vs. grid-following comparison (first confirm which grid-forming
   models ANDES provides).
 - IEEE 118-bus scalability demo (needs documented assumed dynamic data).
-- PSLF and other formats; line faults with breaker trips; N-1-1.
+- PSLF and other formats; faults part-way along a line; N-1-1.
 
 **Out of scope**
 - EMT simulation; unbalanced-fault IBR behavior (negative-sequence current).
@@ -165,11 +176,39 @@ A scenario = **operating point** + **disturbance**.
 | Part | Parameters |
 |---|---|
 | Operating point | Load level (fraction of base case); IBR buses; IBR penetration (% of dispatched generation); IBR type (solar or BESS) and control mode; which synchronous machines are displaced |
-| Disturbance | Faulted bus; fault impedance (0 = bolted); fault start time; clearing time |
+| Disturbance | Faulted bus; fault type (three-phase or SLG); fault impedance (0 = bolted); fault start time; clearing time; branch opened at clearing (optional) |
 
-**[Assumption]** Faults are cleared without a topology change in v0.1 (bus fault,
-cleared in place). Delayed-clearing and breaker-failure style contingencies come
-later.
+**[Assumption]** Until v0.4 every fault was cleared without a topology change
+(bus fault, cleared in place). From v0.5 a fault can also be cleared by opening
+one branch connected to the faulted bus at the clearing instant: a fault on that
+branch next to the bus, cleared by both of its breakers at the same time. Only
+branches whose opening keeps the network in one piece are allowed (this leaves
+out generator step-up transformers, whose loss is a generator trip, and radial
+branches; in the IEEE 39-bus case buses 19 and 20 have no such branch).
+**[Fact]** NERC TPL-001-5.1 (checked against the NERC PDF on 2026-12-28):
+Table 1 category P1 (single contingency, normal system) is the loss of a
+generator, transmission circuit, transformer or shunt device with a 3Ø fault
+(SLG for a single pole of a DC line); Table 1 note d says "Simulate Normal
+Clearing unless otherwise specified". Requirement R4 part 4.1.1: "For planning
+event P1: No generating unit shall pull out of synchronism." Footnote 2: "Single
+line to ground (SLG) or three-phase (3Ø) are the fault types that must be
+evaluated in Stability simulations for the event described. A 3Ø or a double line
+to ground fault study indicating the criteria are being met is sufficient evidence
+that a SLG condition would also meet the criteria." Category P4 is a fault plus a
+stuck breaker (SLG, delayed clearing); part 4.1.3 asks for acceptable damping of
+power oscillations; part 4.3.1.1 for high-speed reclosing where it is used; part
+4.3.1.2 for tripping generators whose high-side voltage falls below their known or
+assumed low-voltage ride-through capability. The tool's line-trip scenarios are a
+screening view of P1-type events, not a TPL-001 assessment: delayed clearing,
+reclosing and damping are not modeled, and a ride-through exposure is flagged
+but the IBR is not tripped in the simulation. NERC Glossary of Terms (checked
+2026-12-28): Normal Clearing is "A protection system operates as designed and the
+fault is cleared in the time normally expected with proper functioning of the
+installed protection systems." The tool's clearing time is a user or sampled
+value, not a protection model, so it stands in for that "time normally expected".
+The sampled dataset clears two thirds of its faults by opening a
+random allowed branch at the bus; the explorer uses, at each fault bus, the
+allowed branch with the largest base-case active-power flow.
 
 **Contingency set.** Normally cleared faults at the POI and nearby buses first,
 ranked by electrical distance, then system-wide. This mirrors common
@@ -208,6 +247,44 @@ interconnection-study practice. **[To verify]** with users.
    slip apart (a real pole slip) is not flagged. In v0.2.0 they go through the
    milder-fault check like any unsolvable bolted fault: 82 became RISKY
    (confirmed) and 25 RISKY (unresolved), which are left out of training.
+
+## 7a. Single-line-to-ground faults (v0.5)
+
+**[Fact]** ANDES 2.0.0 is a positive-sequence RMS simulator; its Fault model is a
+three-phase shunt `rf + j xf`. An SLG fault on phase a at bus k is represented by
+the standard symmetrical-component equivalent: the shunt is set to
+Z2_th + Z0_th + 3Zf, the negative- and zero-sequence Thevenin impedances at k plus
+three times the fault impedance. The current into it is the sequence current of
+the SLG fault (I1 = I2 = I0). With Z2_th = Z0_th = 0 it reduces to a three-phase
+fault through 3Zf (unit test).
+
+The sequence networks are built after the power flow (`sequence.py`), with the
+assumptions in `data/sequence_data.yaml` (all **[Assumption]**, typical screening
+values, replaceable): line Z0 = 3 Z1 (R and X) and B0 = 0.6 B1; machine
+X2 = X''d (the case's `xd2`, which the positive-sequence machine model also uses);
+generator step-up and IBR main transformers delta on the generator side, grounded
+wye on the high side (a zero-sequence path to ground at the high side); other
+transformers grounded wye on both sides; a machine with no step-up transformer
+(bus 39) treated as a grounded source with X0 = X2; fixed shunts grounded; loads
+constant impedance in the negative sequence and absent from the zero sequence;
+IBRs open in the negative sequence (no negative-sequence current, as in the
+positive-sequence WECC models). The bundled IEEE 39-bus `xd2` values are small
+(ANDES warns that xl > xd2), which makes SLG faults more severe than a larger X2
+would.
+
+While the fault is on, phase voltages at any bus m are rebuilt from V1m (simulated),
+V2m = −Z2(m,k)·I1 and V0m = −Z0(m,k)·I1 (Fortescue). After clearing the network is
+balanced and every phase equals V1. The ride-through tables use the lowest phase for
+the low-voltage bands and the highest phase for the high-voltage bands, as PRC-029
+Attachment 1 note 5 asks (phase-to-neutral by default; phase-to-phase or positive
+sequence as options).
+
+**Checks:** a two-bus hand calculation (`docs/verification.md` §5); an independent
+recheck with pandapower's IEC 60909 single-phase and three-phase short-circuit
+calculation on all 29 load buses (§6; largest difference 3 × 10⁻⁶ %); the limit
+case; the faulted phase at 0 V at the faulted bus for a bolted fault. In the
+500-scenario pilot (2026-12-28) SLG faults were less often RISKY than three-phase
+faults at every clearing time (19% vs. 59% overall).
 
 ## 8. Screening criteria
 
@@ -437,6 +514,9 @@ ibr-faultscreen report results.csv [--open]
 | Equal-area view | Single-machine equivalent on the SMIB case; energy balance on the 39-bus case | Accelerating area within 1% and maximum angle within 1° of the textbook values; stable/unstable on the right side of the CCT; areas balance within 3% in a stable 39-bus case |
 | Map layout | Fixed IEEE 39-bus drawing against the case's branch list | Every bus placed, every branch drawn once, 12 transformers dashed, no crossing lines, no bus on a line it does not belong to |
 | Flat run | No disturbance, 39-bus with and without IBRs, 20 s | Voltages and speeds within ±0.001 pu of initial values |
+| Single-machine clearing time with a line trip | Same case; clearing opens one of the two parallel lines, so the post-fault network is weaker. Hand value from the equal-area criterion with different pre- and post-fault curves (`docs/verification.md` §7) | Simulated CCT within ±1 cycle of the hand value (0.142 s vs. 0.1425 s) |
+| SLG sequence impedances | Two-bus hand calculation; pandapower IEC 60909 on the IEEE 39-bus case | Hand values to 1e-6 pu; pandapower within 0.5% (measured 3 × 10⁻⁶ %) |
+| SLG limit case | Z2 = Z0 = 0 | Same trajectories as a three-phase fault through 3Zf |
 | 39-bus clearing time | Bolted fault at bus 16, no IBRs | Bolted CCT is a lower bound: stable at 0.185 s, longer clearing times not solvable in ANDES 2.0.0. Milder fault (0.001 pu) CCT 0.256 s, bracketed within half a cycle. Regression values (model-specific, not a published benchmark). **Correction:** the earlier value 0.189 s, and the claim that an IBR on generator 2 lowers it to 0.159 s, came from non-physical runs and are withdrawn |
 | IBR current limit | IBR current during a nearby bolted fault | Never exceeds its configured limit (plus numeric tolerance) |
 | Ride-through boundaries | Ride-through checker with synthetic trajectories just inside, on, and just outside each envelope point | Correct result in every case; the on-the-line rule documented |
@@ -451,7 +531,10 @@ ibr-faultscreen report results.csv [--open]
 
 - RMS positive-sequence models miss fast inverter control and EMT phenomena.
 - Generic WECC models may not match a specific inverter's behavior.
-- Balanced faults only (this version).
+- SLG faults use the positive-sequence equivalent with assumed sequence data; IBRs
+  inject no negative-sequence current.
+- Line trips open one branch at the clearing instant; no breaker failure, no
+  reclosing, no faults part-way along a line.
 - Results depend on user-entered criteria and envelope values.
 - Screening only: it prioritizes detailed studies and does not replace them.
 

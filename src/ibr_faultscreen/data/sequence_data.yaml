@@ -1,0 +1,45 @@
+# IBR-FaultScreen sequence data: assumptions for single-line-to-ground (SLG) faults.
+#
+# Most dynamic cases, the IEEE 39-bus case included, hold positive-sequence data
+# only. An SLG fault also needs the negative- and zero-sequence networks, so the
+# tool builds them from the positive-sequence data with the assumptions below.
+# These are ASSUMPTIONS (typical screening values), not data for any real system.
+# SLG results depend on them. Replace them with your own data when you have it
+# (--sequence-data my_sequence.yaml). Every report prints the values used.
+
+# Transmission lines (zero sequence), as multiples of the positive-sequence values.
+# Typical overhead-line ratios; real lines vary (X0/X1 often 2 to 4).
+line_r0_over_r1: 3.0
+line_x0_over_x1: 3.0
+line_b0_over_b1: 0.6
+
+# Synchronous machines, negative sequence: X2 = factor x the subtransient
+# reactance xd2 used by the positive-sequence machine model (system base).
+# X2 close to X''d is a common approximation for machines with damper windings.
+machine_x2_over_xd2: 1.0
+
+# Generator step-up transformers (a transformer with one end at a generator
+# terminal bus): delta on the generator side, grounded wye on the high side.
+# In the zero-sequence network this is a path to ground at the high-side bus
+# through the transformer impedance (Z0 = Z1); the generator itself is isolated.
+# The same connection is assumed for an IBR's main power transformer: that is
+# common, but plant-specific.
+step_up_transformer: delta_gen_side_grounded_wye_hv   # or: open (no zero-sequence path)
+
+# All other transformers: grounded wye on both sides (Z0 = Z1, passes zero
+# sequence through).
+other_transformers: grounded_wye_both                 # or: open
+
+# A synchronous machine connected straight to a transmission bus, with no
+# step-up transformer (bus 39 in the IEEE 39-bus case, an equivalent of the
+# neighboring system): treated as a grounded source with X0 = factor x X2.
+direct_machine_x0_over_x2: 1.0
+
+# Fixed shunts (capacitor banks): grounded wye, so they appear in the zero-sequence
+# network with their positive-sequence admittance. Set false for ungrounded banks.
+shunts_grounded: true
+
+# Loads: constant impedance in the negative-sequence network (from the power-flow
+# voltage), no path in the zero-sequence network (ungrounded).
+# IBRs: no negative-sequence current (open in the negative-sequence network),
+# matching the positive-sequence WECC generic models (REGCA1/REECA1).

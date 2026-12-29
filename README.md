@@ -11,10 +11,11 @@
 
 **Fault-scenario screening for grids with inverter-based resources (solar, wind, battery storage).**
 
-IBR-FaultScreen simulates many three-phase fault scenarios, labels each one RISKY or OK by
-failure mode (rotor-angle instability, slow voltage recovery, IBR ride-through exposure under
-NERC PRC-029, frequency), and trains a classifier that ranks new scenarios so engineers know
-which contingencies to study in detail first. Every RISKY result shown to a user is verified
+IBR-FaultScreen simulates many fault scenarios (three-phase and single-line-to-ground, cleared
+with the network restored or by opening a branch), labels each one RISKY or OK by failure mode
+(rotor-angle instability, slow voltage recovery, IBR ride-through exposure under NERC PRC-029,
+frequency), and trains a classifier that ranks new scenarios so engineers know which
+contingencies to study in detail first. Every RISKY result shown to a user is verified
 by simulation. An equal-area view shows why the synchronous machines stay in step, or do not.
 
 <p align="center">
@@ -25,8 +26,9 @@ by simulation. An equal-area view shows why the synchronous machines stay in ste
 RISKY faults grows from 16% with no IBRs to 52% with four. <a href="https://ishaibu.github.io/ibr-faultscreen/demo/">Open the interactive demo</a>.</em></p>
 
 > **Screening only.** It prioritizes detailed studies; it does not replace an
-> interconnection study. RMS positive-sequence simulation (ANDES), generic WECC IBR models,
-> balanced faults.
+> interconnection study. RMS positive-sequence simulation (ANDES), generic WECC IBR models;
+> single-line-to-ground faults through the positive-sequence equivalent with assumed sequence
+> data.
 
 Version 0.4.0. Author: Shaibu Ibrahim, P.E. License: GPL-3.0-or-later.
 
@@ -184,9 +186,9 @@ the report does and calculates nothing new: the filters only choose which scenar
 |---|---|
 | `ibr-faultscreen check CASE` | Is a case ready? Lists unsupported PSS/E dynamic models, generators that can become IBRs, power flow status |
 | `ibr-faultscreen simulate SCENARIOS.yaml` | Runs your scenarios; writes results, figures, a report and a dashboard |
-| `ibr-faultscreen cct --bus 16` | Critical clearing time at one or more buses, with the equal-area view just below and above it |
+| `ibr-faultscreen cct --bus 16` | Critical clearing time at one or more buses, with the equal-area view just below and above it (`--fault-type slg`, `--trip 16-17`) |
 | `ibr-faultscreen dataset --n 5000` | Generates a labeled dataset in parallel (resumable, with a data card); `--scenarios LIST.csv` runs your own list instead |
-| `ibr-faultscreen train dataset.csv` | Evaluates rule, logistic and gradient-boosting models on unseen fault locations; trains one |
+| `ibr-faultscreen train dataset.csv` | Evaluates rule, logistic and gradient-boosting models on unseen fault locations; trains one (`--compare` adds five candidate models over repeated runs) |
 | `ibr-faultscreen screen --model model.joblib` | Ranks new scenarios and verifies the risky ones by simulation |
 | `ibr-faultscreen report results.csv` | Builds the HTML report from any results file |
 | `ibr-faultscreen dashboard results.csv` | Builds the interactive dashboard from any results, dataset or screening file |
@@ -197,7 +199,10 @@ Add `--help` to any command for its options. A scenario file looks like this:
 - scenario_id: my_case_1
   load_scale: 1.0
   ibrs: [{gen: 2, kind: solar}, {gen: 6, kind: bess}]
-  fault: {bus: 16, clear_time: 0.10}     # seconds; bolted by default
+  fault: {bus: 16, clear_time: 0.10}     # seconds; bolted three-phase by default
+- scenario_id: my_case_2
+  ibrs: [{gen: 2, kind: solar}]
+  fault: {bus: 16, clear_time: 0.10, type: slg, trip: 16-17}   # SLG fault; line 16-17 opens at clearing
 ```
 
 From Python:
@@ -218,6 +223,34 @@ print(result.status, "RISKY" if verdict.risky else "OK", verdict.reasons)
 Your own model: `ibr-faultscreen check mycase.raw` (the `.dyr` file with the same name is
 picked up automatically, or pass `--dyr`), then use `case: mycase.raw` in the scenario file.
 
+## Fault types, clearing and stability margin
+
+- **Three-phase or single-line-to-ground (SLG).** ANDES simulates the positive sequence
+  only, so an SLG fault is represented by its standard symmetrical-component equivalent: a
+  shunt Z2 + Z0 + 3Zf at the faulted bus. The negative- and zero-sequence networks are built
+  from the case with typical assumptions (line X0 = 3 X1, delta / grounded-wye step-up
+  transformers, machine X2 = X''d, and others) listed in
+  `src/ibr_faultscreen/data/sequence_data.yaml` and printed on every report; use your own
+  with `--sequence-data`. Checked against a hand calculation and against pandapower's
+  IEC 60909 single-phase short circuit (`tools/check_sequence_pandapower.py`). IBRs inject no
+  negative-sequence current (generic WECC models), so treat SLG results as screening
+  estimates.
+- **Clearing.** By default the fault is removed and the network restored. With `trip: a-b`
+  (or `--trip` for `cct`) the branch between buses a and b opens at the clearing instant, as
+  for a fault on that branch cleared by its breakers: the network after the fault is weaker.
+  The branch must connect to the faulted bus, and branches whose opening would split the
+  network (such as generator step-up transformers) are refused. NERC TPL-001-5.1 Table 1
+  category P1 is the loss of a single element with a three-phase fault and Normal Clearing,
+  and Requirement R4 part 4.1.1 says no generating unit shall pull out of synchronism for P1;
+  this is a screening view of such events, not a TPL-001 assessment. Breaker failure (delayed
+  clearing, category P4), reclosing and damping are not modeled, and an IBR with a
+  ride-through exposure is flagged but not tripped in the simulation.
+- **Stability margin.** Every results file has `angle_spread_max_deg` (largest rotor-angle
+  spread between machines) and `angle_ratio` (that spread divided by the angle limit). Above 1
+  the angle check fails; 0.8 to 1 is a near miss, as for ride-through.
+- **Load.** `--load-model` chooses how loads respond to voltage during the simulation
+  (constant impedance by default).
+
 ## Criteria
 
 Screening limits live in a YAML file. The built-in file
@@ -232,7 +265,11 @@ them with your transmission provider's criteria (`--criteria myfile.yaml`). See
 Ride-through time is counted per band by default. PRC-029 Attachment 1 note 7 ("add the
 duration within each band") can also be read so that time in a deeper band counts toward the
 shallower ones too; `--rt-counting nested` (or `ride_through_counting: nested` in the file)
-uses that more conservative reading. Every results file has an `rt_ratio_max` column: the
+uses that more conservative reading. For SLG faults the tables are applied to the
+per-phase voltage, as PRC-029 Attachment 1 note 5 asks ("the voltage max/min of
+phase-to-neutral or phase-to-phase" voltage at the high side of the main power transformer):
+the low-voltage bands use the lowest phase and the high-voltage bands the highest
+(`--rt-voltage`, default phase-to-neutral). Every results file has an `rt_ratio_max` column: the
 largest share of an allowed ride-through time used by any IBR. Above 1 is exposure; 0.8 to 1 is
 a near miss worth a look.
 

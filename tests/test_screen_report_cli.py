@@ -149,3 +149,12 @@ def test_output_folders_ignore_themselves_but_not_existing_folders(tmp_path, mon
     monkeypatch.chdir(tmp_path)
     make_output_dir(".")                          # existing folder (e.g. project root)
     assert not (tmp_path / ".gitignore").exists()
+
+
+def test_screen_rows_keep_fault_type_and_trip():
+    from ibr_faultscreen.scenario import FaultSpec, Scenario
+    from ibr_faultscreen.screen import ScreenRow
+    sc = Scenario("c", fault=FaultSpec(16, clear_time=0.1, kind="slg", trip="16-17"))
+    row = ScreenRow(sc, 0.1, "OK", "OK", "predicted", []).summary()
+    assert row["fault_type"] == "slg" and row["trip_branch"] == "16-17"
+    assert row["clear_time_s"] == 0.1 and row["load_model"] == "z"
