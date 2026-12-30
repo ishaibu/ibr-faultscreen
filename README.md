@@ -84,37 +84,36 @@ critical clearing time.
 
 ## What it found on the IEEE 39-bus test system
 
-From the 5,000-scenario demo dataset (generic IBR parameters, illustrative limits; the data
-card and model card are in the [demo](https://ishaibu.github.io/ibr-faultscreen/demo/)). The
-dataset is archived on Zenodo: [doi.org/10.5281/zenodo.23290449](https://doi.org/10.5281/zenodo.23290449).
-Version 0.2.0 regenerated it after fixing how unsolvable bolted faults are detected (see
-`CHANGELOG.md`); the numbers below are from the corrected dataset, published as version 2.0 of
-the same Zenodo record (the DOI above always opens the latest version) together with the
-37,120-scenario explorer dataset.
+From the 20,000-scenario training dataset of version 0.5.0 (IEEE 39-bus; generic WECC IBR
+models; illustrative limits; default criteria; load scaled 0.70 to 1.10; clearing 2 to 30
+cycles; half three-phase and half single-line-to-ground (SLG) faults; about two thirds cleared
+by opening a line). Shares below are of the 19,358 scenarios with a known outcome. The data
+card and model card are in the [demo](https://ishaibu.github.io/ibr-faultscreen/demo/).
 
-- **Risk grows with IBR share.** 16% of faults were RISKY with no IBRs, 31% with one, 52% with
-  four.
-- **Ride-through exposure came from overvoltage, not undervoltage.** 898 scenarios had
-  PRC-029 exposure (689 bolted runs plus 209 confirmed through the milder fault), all but two
-  from overvoltage: the IBR high-side voltage stayed above 1.1 pu after the fault cleared, or
-  went briefly above 1.2 pu.
-  This depends strongly on the generic IBR parameters.
-- **The learned model ranks better than a simple rule** (clearing time and lowest SCR), tested
-  only on fault buses it never saw: AUC 0.86 vs. 0.78, average precision 0.67 vs. 0.52.
+- **Risk grows with IBR share.** 16% of faults were RISKY with no IBRs, 31% with one, 40% with
+  two, 48% with three and 56% with four.
+- **SLG faults are milder than three-phase faults, but not harmless.** 57% of three-phase
+  faults were RISKY against 21% of SLG faults. Both rise with clearing time.
+- **Ride-through exposure is still mostly overvoltage.** 5,158 scenarios had PRC-029 exposure;
+  4,522 of them went above 1.1 pu after the fault cleared, and 636 had undervoltage exposure
+  only (long faults close to an IBR). This depends strongly on the generic IBR parameters.
+- **Load level pulls two ways.** Rotor-angle instability rose with load, while ride-through
+  exposure fell with load: the post-fault overvoltage is worst at light load.
+- **The learned model ranks much better than a simple rule** (clearing time and lowest SCR),
+  tested only on fault buses it never saw: AUC 0.945 vs. 0.712, average precision 0.906 vs.
+  0.538 (5 repeats; the other candidate models did not beat gradient boosting by more than
+  their spread, so it stays the default).
 
 | Share of RISKY scenarios caught (recall) | Gradient boosting sends to simulation | Simple rule sends to simulation |
 |---|---|---|
-| 90% | 52% | 56% |
-| 95% | 60% | 62% |
-| 99% | 74% | 82% |
+| 90% | 45% | 68% |
+| 95% | 53% | 78% |
+| 99% | 68% | 92% |
 
-The gain over the rule is largest when almost nothing may be missed. `screen` also always
-simulates fault buses where the solver often fails; with that, it caught 96% of RISKY and 93% of
-unsolvable scenarios while simulating 68% of all scenarios. On the 37,120 explorer cases
-(base load, scored by models trained without the fault bus; the solver-hard bus list comes from
-the whole training dataset) the same policy caught 97.5% of RISKY and 95% of unknown-outcome
-cases while simulating 72%. These numbers are for one test system with
-generic models: retrain on your own network before relying on them.
+No fault bus met the solver-hard rule in this dataset, so `screen` relies on the model alone:
+at the 95% target it caught 96% of RISKY scenarios while simulating 53%, and it would have sent
+87% of the 624 unknown-outcome scenarios to simulation. These numbers are for one test system
+with generic models: retrain on your own network before relying on them.
 
 ## How it works
 

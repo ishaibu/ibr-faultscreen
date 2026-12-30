@@ -7,6 +7,12 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 Work in progress for 0.5.0 (not released yet).
 
 ### Added
+- Demo explorer: fault type (three-phase or SLG) and "after clearing" (network
+  restored, or the most heavily loaded branch at the fault bus opened) controls,
+  nine clearing times (2 to 30 cycles), and a rotor-angle critical clearing time
+  range for each case. Links such as `#explore=g26-b16-c6-slg-trip`; older links
+  still open. Buses where no branch can be opened without splitting the network
+  (19 and 20) show "no line-trip case".
 - Single-line-to-ground (SLG) faults (`fault_type: slg` in scenario files,
   `--fault-type slg` for `cct`). ANDES is a positive-sequence simulator, so an
   SLG fault is represented by the standard symmetrical-component equivalent: a
