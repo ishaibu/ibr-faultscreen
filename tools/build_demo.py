@@ -6,7 +6,7 @@ Run from the project folder, after generating a dataset (and, for the
 "Build your own grid" explorer and the quiz, after tools/explorer_data.py has
 written docs/demo/explorer-data.js):
 
-    python tools/build_demo.py dataset_v3/dataset.csv
+    python tools/build_demo.py dataset_050/dataset.csv
 
 It uses every scenario in the dataset for the summary, network map, tables and
 charts; trains the screening model to include its evaluation and model card; and
@@ -26,7 +26,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
-DOI_LINKS = ('Dataset (version 2.0 with this demo; the link opens the latest): <a href="https://doi.org/10.5281/zenodo.23290449">doi.org/10.5281/zenodo.23290449</a> · Software: <a href="https://doi.org/10.5281/zenodo.23290219">doi.org/10.5281/zenodo.23290219</a>')
+DOI_LINKS = ('Dataset (version 3.0 with this demo; the link opens the latest): <a href="https://doi.org/10.5281/zenodo.23290449">doi.org/10.5281/zenodo.23290449</a> · Software: <a href="https://doi.org/10.5281/zenodo.23290219">doi.org/10.5281/zenodo.23290219</a>')
 
 # One representative scenario per outcome: (label shown in the log, row filter)
 PICKS = [
@@ -38,6 +38,10 @@ PICKS = [
      and r["status"] == "completed"),
     ("Unsolvable bolted fault, confirmed", lambda r: r["resolution"] == "confirmed"),
     ("Unsolvable bolted fault, unresolved", lambda r: r["resolution"] == "unresolved"),
+    ("SLG fault, ride-through exposure", lambda r: r.get("fault_type") == "slg"
+     and r["status"] == "completed" and r["flag_ride_through_exposure"] == "1"),
+    ("Cleared by opening a line, angle instability", lambda r: r.get("trip_branch")
+     and r["status"] == "stopped_angle"),
 ]
 
 
@@ -129,8 +133,10 @@ def main(argv=None):
                     counting=settings.ride_through_counting, extra_head=head,
                     explorer_html=explorer, extra_body=body,
                     overview_note=(f"Counts on this page: {n:,} randomly sampled fault scenarios. "
-                                   "Explorer &amp; quiz uses a second, exhaustive set of 37,120 runs "
-                                   "(256 IBR sets × 29 fault buses × 5 clearing times, base load). "
+                                   "Explorer &amp; quiz uses a second, exhaustive set of 258,048 runs "
+                                   "(256 IBR sets × 29 fault buses × 2 fault types × 9 clearing "
+                                   "times, with the network restored and, at 27 buses, with the "
+                                   "heaviest branch opened; base load). "
                                    "Both datasets: <a href=\"https://doi.org/10.5281/zenodo.23290449\">"
                                    "doi.org/10.5281/zenodo.23290449</a>"),
                     subtitle=("Interactive demo · ieee39 · " + f"{n:,} scenarios · "

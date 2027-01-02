@@ -38,7 +38,20 @@ FEATURES = (
     "z_fault_gen_min_pu",    # electrical distance fault -> nearest machine (pu)
     "clear_time_s",          # fault duration
     "fault_x_pu",            # fault reactance
+    # Added in 0.5.0 (single-line-to-ground faults); see sequence.py.
+    "fault_is_slg",          # 1 for a single-line-to-ground fault, 0 for three-phase
+    "z2_th_pu",              # negative-sequence Thevenin impedance at the fault bus
+    "z0_th_pu",              # zero-sequence Thevenin impedance at the fault bus
+    "x0_over_x2",            # X0/X2 at the fault bus (how solidly grounded it is)
+    "fault_shunt_pu",        # |fault shunt|: |Zf| (three-phase) or |Z2 + Z0 + 3 Zf| (SLG)
+    "z0_fault_ibr_min_pu",   # zero-sequence electrical distance fault -> nearest IBR
+    # Added in 0.5.0 (faults cleared by opening a branch).
+    "line_trip",             # 1 when clearing opens a branch, 0 when the network is restored
+    "post_fault_sc_ratio",   # short-circuit MVA at the fault bus after clearing / before (1: no trip)
 )
+
+#: The feature set of releases before 0.5.0, used for datasets made with them.
+FEATURES_V04 = FEATURES[:14]
 
 #: Stand-in values when a scenario has no IBR (keeps the table numeric).
 NO_IBR_SCR = 99.0
@@ -171,6 +184,67 @@ def compute_features(scenario: Scenario) -> dict:
     else:
         row.update(dict.fromkeys(("fault_sc_mva", "fault_v_pre_pu", "z_fault_ibr_min_pu",
                                   "z_fault_gen_min_pu", "clear_time_s", "fault_x_pu"), np.nan))
+    row.update(_sequence_features(system, scenario, changes, pf_ok))
+    row.update(_trip_features(sheets, scenario, Z, pos))
     row["pf_converged"] = pf_ok
     row["scr_by_ibr"] = ";".join(f"{c['gen']}@{c['hv_bus']}:{s:.2f}" for c, s in zip(changes, scr))
     return row
+
+
+SEQUENCE_FEATURES = FEATURES[14:20]
+TRIP_FEATURES = FEATURES[20:]
+
+
+def _trip_features(sheets, scenario, Z, pos) -> dict:
+    """Line-trip features: is a branch opened, and how much of the short-circuit
+    strength at the fault bus remains after clearing."""
+    f = scenario.fault
+    if f is None:
+        return dict.fromkeys(TRIP_FEATURES, np.nan)
+    if not f.trip:
+        return {"line_trip": 0, "post_fault_sc_ratio": 1.0}
+    from .case import resolve_trip
+    idx, _name = resolve_trip(sheets, f)
+    post = {k: v.copy() for k, v in sheets.items()}
+    ln = post["Line"]
+    if "u" not in ln.columns:
+        ln["u"] = 1
+    ln.loc[ln["idx"].astype(str) == str(idx), "u"] = 0
+    Zp, _b, posp = short_circuit_z(post)
+    k = pos[int(f.bus)]
+    return {"line_trip": 1,
+            "post_fault_sc_ratio": float(abs(Z[k, k]) / abs(Zp[posp[int(f.bus)], posp[int(f.bus)]]))}
+
+
+def _sequence_features(system, scenario, changes, pf_ok) -> dict:
+    """Sequence-network features at the faulted bus (NaN when not available)."""
+    f = scenario.fault
+    out = dict.fromkeys(SEQUENCE_FEATURES, np.nan)
+    if f is None:
+        return out
+    out["fault_is_slg"] = int(f.kind == "slg")
+    zf = complex(f.r_pu, f.x_pu)
+    if not pf_ok:
+        out["fault_shunt_pu"] = abs(zf) if f.kind == "3ph" else np.nan
+        return out
+    from .sequence import build_sequence_networks, impedance_column, load_sequence_data
+    try:
+        nets = build_sequence_networks(system, load_sequence_data(scenario.sequence_data))
+        z2, z0 = nets.thevenin(f.bus)
+    except ValueError:                        # no zero-sequence path at this bus
+        return out
+    out.update({"z2_th_pu": abs(z2), "z0_th_pu": abs(z0),
+                "x0_over_x2": z0.imag / z2.imag if z2.imag else np.nan,
+                "fault_shunt_pu": abs(zf) if f.kind == "3ph" else abs(z2 + z0 + 3 * zf)})
+    k = nets.pos(f.bus)
+    col_k = impedance_column(nets.y0, k)
+    dists = []
+    for c in changes:
+        m = nets.pos(c["hv_bus"])
+        try:
+            zmm = impedance_column(nets.y0, m)[m]
+        except ValueError:
+            continue
+        dists.append(abs(col_k[k] + zmm - 2 * col_k[m]))
+    out["z0_fault_ibr_min_pu"] = min(dists) if dists else NO_IBR_DIST
+    return out

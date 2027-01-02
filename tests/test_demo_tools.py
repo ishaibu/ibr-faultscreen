@@ -80,4 +80,27 @@ def test_inject_places_sections_once():
 def test_share_link_format_matches_parser():
     # the page writes and reads links of this form
     assert "#explore=g' + (st.gens.slice().sort().join('') || '0') + '-b'" in de.JS
-    assert r"/^#explore=g(\d*)-b(\d+)-c(\d+)$/" in de.JS
+    assert r"/^#explore=g(\d*)-b(\d+)-c(\d+)(-slg)?(-trip)?$/" in de.JS
+    assert "(st.k ? '-slg' : '') + (st.t ? '-trip' : '')" in de.JS
+
+
+def test_explorer_index_matches_python_order():
+    # JS: idx = ((((combo * NB + bus-1) * NT + trip) * NK + kind) * NC + cycle)
+    # Python (explorer_data.main): combos x buses x (restored, trip) x kinds x cycles
+    assert "(((comboIdx[gens.slice().sort().join('')] * NB + (bus - 1)) * NT + (t || 0)) * NK + (k || 0)) * NC + ci" in de.JS
+    import itertools
+    NB, NT, NK, NC = 29, 2, 2, 9
+    order = list(itertools.product(range(3), range(NB), range(NT), range(NK), range(NC)))
+    for i, (c, b, t, k, ci) in enumerate(order):
+        assert ((((c * NB + b) * NT + t) * NK + k) * NC + ci) == i
+
+
+def test_no_trip_entries_have_their_own_code():
+    assert xd.code(None) == "-"
+
+
+def test_explain_reads_per_phase_bus_text():
+    rt = ("ride_through:PRC-029-1_Table2_voltage: REG_SOLAR_9 (bus 29, per-phase L-N) voltage in "
+          "[0, 0.1) for 0.050 s > 0 s (cumulative over 10 s); source: NERC PRC-029-1")
+    t = xd.explain(row(label="RISKY", reasons=rt))
+    assert "IBR bus 29 (generator 9)" in t and "below 0.1 pu" in t

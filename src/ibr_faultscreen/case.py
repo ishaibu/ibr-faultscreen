@@ -278,12 +278,102 @@ def convert_to_ibr(sheets: dict[str, pd.DataFrame], spec: IBRSpec) -> dict:
             "removed": [syn] + controls}
 
 
-def build_system(sheets: dict[str, pd.DataFrame], fault: FaultSpec | None = None):
+def _islands(lines, buses, skip=None):
+    """Number of connected groups of `buses` over in-service lines (minus `skip`)."""
+    adj = {b: set() for b in buses}
+    for _, ln in lines.iterrows():
+        if skip is not None and str(ln["idx"]) == str(skip):
+            continue
+        if "u" in lines.columns and not int(ln["u"]):
+            continue
+        a, b = int(ln["bus1"]), int(ln["bus2"])
+        if a in adj and b in adj:
+            adj[a].add(b)
+            adj[b].add(a)
+    seen, groups = set(), 0
+    for b in adj:
+        if b in seen:
+            continue
+        groups += 1
+        stack = [b]
+        seen.add(b)
+        while stack:
+            x = stack.pop()
+            for y in adj[x] - seen:
+                seen.add(y)
+                stack.append(y)
+    return groups
+
+
+def trip_candidates(sheets: dict[str, pd.DataFrame], bus) -> list[tuple[str, str]]:
+    """Branches that can clear a fault at `bus` by opening: [(idx, "a-b")].
+
+    In service, connected to the bus, and opening it does not split the network
+    (so a generator step-up transformer, whose loss is a generator trip, and a
+    radial branch are left out)."""
+    lines = sheets["Line"]
+    buses = [int(b) for b in sheets["Bus"]["idx"]]
+    base = _islands(lines, buses)
+    out = []
+    for _, ln in lines.iterrows():
+        if "u" in lines.columns and not int(ln["u"]):
+            continue
+        a, b = int(ln["bus1"]), int(ln["bus2"])
+        if int(bus) not in (a, b):
+            continue
+        if _islands(lines, buses, skip=ln["idx"]) == base:
+            out.append((str(ln["idx"]), f"{a}-{b}"))
+    return out
+
+
+def resolve_trip(sheets: dict[str, pd.DataFrame], fault: FaultSpec) -> tuple[str, str] | None:
+    """(branch idx, "a-b") for fault.trip, checked against trip_candidates."""
+    if fault is None or fault.trip is None:
+        return None
+    lines = sheets["Line"]
+    t = str(fault.trip)
+    hit = lines[lines["idx"].astype(str) == t]
+    if hit.empty and "-" in t:
+        a, _, b = t.partition("-")
+        try:
+            a, b = int(a), int(b)
+        except ValueError:
+            a = b = None
+        if a is not None:
+            hit = lines[((lines["bus1"] == a) & (lines["bus2"] == b))
+                        | ((lines["bus1"] == b) & (lines["bus2"] == a))]
+            if "u" in lines.columns:
+                hit = hit[hit["u"] == 1]
+    if hit.empty:
+        raise ValueError(f"tripped branch {t!r} is not in the case (use 'a-b' bus numbers "
+                         "or the branch idx)")
+    idx = str(hit.iloc[0]["idx"])
+    cands = dict(trip_candidates(sheets, fault.bus))
+    if idx not in cands:
+        a, b = int(hit.iloc[0]["bus1"]), int(hit.iloc[0]["bus2"])
+        if int(fault.bus) not in (a, b):
+            raise ValueError(f"tripped branch {a}-{b} does not connect to the faulted bus {fault.bus}")
+        raise ValueError(f"opening branch {a}-{b} would split the network (for example it is a "
+                         "generator step-up transformer or a radial branch); choose another "
+                         f"branch at bus {fault.bus}")
+    return idx, cands[idx]
+
+
+def build_system(sheets: dict[str, pd.DataFrame], fault: FaultSpec | None = None,
+                 sequence_data=None, load_model: str = "z"):
     """Load tables into ANDES, add the fault, set up, and run the power flow.
 
     Returns the ANDES System. Check ``system.PFlow.converged`` before
     running a time-domain simulation.
+
+    For a single-line-to-ground fault (fault.kind == "slg") the negative- and
+    zero-sequence networks are built from the solved power flow, and the
+    fault's shunt is set to Z2_th + Z0_th + 3 Zf (see sequence.py). The values
+    are kept in ``system.slg_fault`` (a dict; None for other faults).
+    sequence_data: a SequenceData, a YAML path, or None (package default).
+    load_model: see scenario.LOAD_MODELS (time-domain load behavior only).
     """
+    trip = resolve_trip(sheets, fault)
     fd, path = tempfile.mkstemp(suffix=".xlsx")
     os.close(fd)
     try:
@@ -293,22 +383,60 @@ def build_system(sheets: dict[str, pd.DataFrame], fault: FaultSpec | None = None
         system = andes.load(path, no_output=True, default_config=True, setup=False)
     finally:
         os.remove(path)
+    system.tripped_branch = None
+    if trip is not None:
+        # The branch opens at the clearing instant, together with the fault's removal.
+        system.add("Toggle", {"model": "Line", "dev": trip[0],
+                              "t": fault.t_start + fault.clear_time})
+        system.tripped_branch = trip[1]
+    if load_model != "z" and getattr(system, "PQ", None) is not None:
+        from .scenario import load_model_shares
+        (pz, pi, pp), (qz, qi, qp) = load_model_shares(load_model)
+        cfg = system.PQ.config
+        cfg.p2z, cfg.p2i, cfg.p2p, cfg.q2z, cfg.q2i, cfg.q2q = pz, pi, pp, qz, qi, qp
     if fault is not None:
         system.add("Fault", {"bus": fault.bus, "tf": fault.t_start,
                              "tc": fault.t_start + fault.clear_time,
                              "rf": fault.r_pu, "xf": fault.x_pu})
     system.setup()
     system.PFlow.run()
+    system.slg_fault = None
+    if fault is not None and fault.kind == "slg" and system.PFlow.converged:
+        system.slg_fault = apply_slg_shunt(system, fault, sequence_data)
     return system
 
 
-def build_scenario(scenario: Scenario):
-    """Build the ANDES System for one scenario. Returns (system, changes)."""
+def apply_slg_shunt(system, fault: FaultSpec, sequence_data=None) -> dict:
+    """Set the ANDES fault shunt to the SLG equivalent. Returns the values used."""
+    import numpy as np
+
+    from .sequence import SequenceData, build_sequence_networks, load_sequence_data, slg_shunt
+    data = (sequence_data if isinstance(sequence_data, SequenceData)
+            else load_sequence_data(sequence_data))
+    nets = build_sequence_networks(system, data)
+    z2, z0 = nets.thevenin(fault.bus)
+    zf = complex(fault.r_pu, fault.x_pu)
+    zs = slg_shunt(z2, z0, zf)
+    f = system.Fault
+    f.rf.v[0], f.xf.v[0] = zs.real, zs.imag
+    y = 1.0 / zs
+    f.gf.v[0], f.bf.v[0] = y.real, y.imag      # refreshed again at TDS initialization
+    z2col, z0col = nets.transfer(fault.bus)
+    return {"bus": fault.bus, "z2_th": z2, "z0_th": z0, "zf": zf, "z_shunt": zs,
+            "bus_ids": list(nets.bus_ids), "z2_transfer": np.asarray(z2col),
+            "z0_transfer": np.asarray(z0col), "sequence_data": data, "notes": nets.notes}
+
+
+def build_scenario(scenario: Scenario, sequence_data=None):
+    """Build the ANDES System for one scenario. Returns (system, changes).
+
+    sequence_data overrides the scenario's own sequence-data file (SLG only)."""
     sheets = read_case(scenario.case, scenario.dyr)
     remove_events(sheets)
     scale_load(sheets, scenario.load_scale)
     changes = [convert_to_ibr(sheets, spec) for spec in scenario.ibrs]
-    return build_system(sheets, scenario.fault), changes
+    seq = sequence_data if sequence_data is not None else scenario.sequence_data
+    return build_system(sheets, scenario.fault, seq, scenario.load_model), changes
 
 
 #: Added to the requested end time. Without it, ANDES 2.0.0 sometimes shrinks

@@ -55,6 +55,15 @@ NEAR_MISS_RATIO = 0.8
 #:             (the more conservative reading of the same note).
 RT_COUNTING = ("per_band", "nested")
 
+#: Which voltage the ride-through tables are applied to during an unbalanced
+#: (SLG) fault. PRC-029-1 and PRC-029-2, Attachment 1, note 5: "The applicable
+#: voltage for Tables 1 and 2 is identified as the voltage max/min of phase-to-
+#: neutral or phase-to-phase fundamental root mean square (RMS) voltage at the
+#: high-side of the main power transformer." The tool applies the low-voltage
+#: bands to the lowest phase and the high-voltage bands to the highest phase.
+#: For balanced faults all three choices give the same voltage.
+RT_VOLTAGE = ("phase_to_neutral", "phase_to_phase", "positive_sequence")
+
 
 def _as_2d(x):
     x = np.asarray(x, dtype=float)
@@ -392,6 +401,43 @@ def ride_through_exposure(t, x, envelope: Envelope, label: str = "",
                                   f"source: {envelope.source}".strip(), ratio=worst)
 
 
+def continuous_band(envelope: Envelope):
+    """The envelope's continuous-operation band (min_s infinite), or None."""
+    cont = [b for b in envelope.bands if math.isinf(b.min_s)]
+    return cont[0] if len(cont) == 1 else None
+
+
+def ride_through_exposure_phases(t, v_low, v_high, envelope: Envelope, label: str = "",
+                                 ignore=None, counting: str = "per_band") -> CriterionResult:
+    """Ride-through check with separate series for the two sides of the
+    envelope, as PRC-029 Attachment 1 note 5 asks for unbalanced voltages: the
+    bands below the continuous-operation band are checked with `v_low` (the
+    lowest phase voltage) and the bands above it with `v_high` (the highest).
+    Time at a sample where one phase is low and another high counts on both
+    sides. With v_low == v_high this gives the same result as
+    ride_through_exposure.
+    """
+    cont = continuous_band(envelope)
+    if cont is None:
+        raise ValueError(f"envelope {envelope.name}: per-phase checks need exactly one "
+                         "continuous-operation band (min_s: continuous)")
+    v_low = np.asarray(v_low, dtype=float).ravel()
+    v_high = np.asarray(v_high, dtype=float).ravel()
+    mid = 0.5 * (cont.low + cont.high)
+    low_side = np.where(cont.contains(v_low) | (v_low > cont.high), mid, v_low)
+    high_side = np.where(cont.contains(v_high) | (v_high < cont.low), mid, v_high)
+    r_lo = ride_through_exposure(t, low_side, envelope, label, ignore, counting)
+    r_hi = ride_through_exposure(t, high_side, envelope, label, ignore, counting)
+    ratio = max(r_lo.ratio or 0.0, r_hi.ratio or 0.0)
+    for r in (r_lo, r_hi):
+        if r.passed is False:
+            return CriterionResult(r.name, False, r.value, r.limit, r.detail, ratio=ratio)
+    for r in (r_lo, r_hi):
+        if r.passed is None:
+            return CriterionResult(r.name, None, detail=r.detail, ratio=ratio)
+    return CriterionResult(r_lo.name, True, detail=r_lo.detail, ratio=ratio)
+
+
 # ---------------------------------------------------------------- settings
 
 @dataclass(frozen=True)
@@ -414,10 +460,14 @@ class CriteriaSettings:
     envelopes: tuple[Envelope, ...] = field(default_factory=tuple)
     #: How time is counted against the ride-through tables (see RT_COUNTING).
     ride_through_counting: str = "per_band"
+    #: Voltage used for the ride-through tables during SLG faults (see RT_VOLTAGE).
+    ride_through_voltage: str = "phase_to_neutral"
 
     def __post_init__(self):
         if self.ride_through_counting not in RT_COUNTING:
             raise ValueError(f"ride_through_counting must be one of {RT_COUNTING}")
+        if self.ride_through_voltage not in RT_VOLTAGE:
+            raise ValueError(f"ride_through_voltage must be one of {RT_VOLTAGE}")
 
 
 def _envelope_from_dict(d):
@@ -434,7 +484,7 @@ def _envelope_from_dict(d):
 def load_criteria(path: str | Path) -> CriteriaSettings:
     """Read CriteriaSettings from a YAML file (see examples/criteria_example.yaml)."""
     d = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
-    text_keys = {"ride_through_counting"}
+    text_keys = {"ride_through_counting", "ride_through_voltage"}
     known = {k for k in CriteriaSettings.__dataclass_fields__} - {"envelopes"}
     unknown = set(d) - known - {"envelopes"}
     if unknown:

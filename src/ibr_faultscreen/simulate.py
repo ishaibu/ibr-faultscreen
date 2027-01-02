@@ -62,9 +62,44 @@ class Trajectories:
     te: np.ndarray | None = None
     tm: np.ndarray | None = None
     machine_m: np.ndarray | None = None
+    #: Single-line-to-ground fault data (None for a three-phase fault or no
+    #: fault): fault bus, fault-on interval, the SLG shunt and the negative- and
+    #: zero-sequence transfer impedances to the fault bus, one per bus.
+    slg: dict | None = None
 
     def bus_v(self, bus):
         return self.v[:, self.bus_ids.index(bus)]
+
+    def fault_on(self):
+        """Boolean mask of the samples taken while an SLG fault is on (all False
+        otherwise). ANDES stores the sample at the clearing instant with the
+        fault still applied and the sample at the fault instant before it."""
+        if self.slg is None:
+            return np.zeros(self.t.size, dtype=bool)
+        t0, t1 = self.slg["t_on"], self.slg["t_off"]
+        return (self.t > t0 + 1e-7) & (self.t <= t1 + 1e-7)
+
+    def sequence_voltages(self, bus):
+        """(V1, V2, V0) complex time series at `bus`. V2 and V0 are rebuilt while
+        an SLG fault is on (see sequence.py) and zero at all other times."""
+        j = self.bus_ids.index(bus)
+        v1 = self.v[:, j] * np.exp(1j * self.a[:, j])
+        v2 = np.zeros(self.t.size, dtype=complex)
+        v0 = np.zeros(self.t.size, dtype=complex)
+        if self.slg is not None:
+            on = self.fault_on()
+            k = self.bus_ids.index(self.slg["bus"])
+            i1 = (self.v[on, k] * np.exp(1j * self.a[on, k])) / self.slg["z_shunt"]
+            m = self.slg["bus_ids"].index(bus)
+            v2[on] = -self.slg["z2_transfer"][m] * i1
+            v0[on] = -self.slg["z0_transfer"][m] * i1
+        return v1, v2, v0
+
+    def phase_extremes(self, bus):
+        """(min L-N, max L-N, min L-L, max L-L) at `bus` over time, pu. Equal to
+        the positive-sequence magnitude except while an SLG fault is on."""
+        from .sequence import phase_extremes
+        return phase_extremes(*self.sequence_voltages(bus))
 
     def frequency(self, window_s: float = 0.1):
         """Measured frequency (Hz) at every bus; see criteria.measured_frequency."""
@@ -95,6 +130,8 @@ class SimResult:
     fault_residual_pu: float | None = None
     #: Milder-fault check: reruns made after a bolted fault could not be solved.
     diagnostics: list = field(default_factory=list)
+    #: Branch opened at clearing, as "a-b" (None: no branch opened).
+    tripped: str | None = None
 
     @property
     def ok(self):
@@ -108,12 +145,15 @@ class SimResult:
                 "ibrs": ";".join(f"{c['gen']}:{c['kind']}@{c['bus']}" for c in self.changes),
                 "fault_bus": None if s.fault is None else s.fault.bus,
                 "clear_time_s": None if s.fault is None else s.fault.clear_time,
+                "fault_type": None if s.fault is None else s.fault.kind,
+                "trip_branch": "" if s.fault is None or not s.fault.trip else self.tripped or s.fault.trip,
                 "fault_x_pu": None if s.fault is None else s.fault.x_pu,
                 "fault_residual_pu": None if self.fault_residual_pu is None
                 else round(self.fault_residual_pu, 4),
                 "diagnostic_runs": ";".join(
                     f"x={d.scenario.fault.x_pu:g}:{d.status}" for d in self.diagnostics),
-                "load_scale": s.load_scale, "andes_version": self.andes_version}
+                "load_scale": s.load_scale, "load_model": s.load_model,
+                "sequence_data": s.sequence_data or "", "andes_version": self.andes_version}
 
     def solved_diagnostic(self):
         """The first milder-fault rerun that solved, or None."""
@@ -160,7 +200,20 @@ def _collect(system, changes) -> Trajectories:
         ibr_imax=np.asarray(system.REECA1.Imax.v, dtype=float) if n else np.empty(0),
         te=np.hstack(tes) if tes else empty, tm=np.hstack(tms) if tms else empty,
         machine_m=np.concatenate(ms) if ms else np.empty(0),
+        slg=_slg_info(system),
     )
+
+
+def _slg_info(system):
+    info = getattr(system, "slg_fault", None)
+    if not info:
+        return None
+    f = system.Fault
+    t_on = float(f.tf.v[0])
+    return {"bus": info["bus"], "t_on": t_on, "t_off": float(f.tc.v[0]),
+            "z_shunt": info["z_shunt"], "z2_th": info["z2_th"], "z0_th": info["z0_th"],
+            "zf": info["zf"], "bus_ids": info["bus_ids"], "z2_transfer": info["z2_transfer"],
+            "z0_transfer": info["z0_transfer"], "sequence_source": info["sequence_data"].source}
 
 
 #: Default time step: one cycle at 60 Hz. ANDES's own default (two cycles) gives
@@ -308,7 +361,8 @@ def _check_physical(result):
 
 
 #: Milder-fault check. A fault at or below this reactance counts as bolted. If a bolted fault
-#: cannot be solved, it is rerun at BRACKET_X_PU (milder) as a diagnostic.
+#: cannot be solved, it is rerun at BRACKET_X_PU (milder) as a diagnostic. For an SLG fault
+#: the reactance is the fault impedance Zf, which adds 3 Zf to the SLG shunt.
 #: NERC TPL-001-5.1 does not specify a fault impedance; these values are a
 #: numerical aid, never a substitute for the bolted result.
 BOLTED_X_MAX_PU = 1e-4
@@ -343,7 +397,8 @@ def simulate(scenario: Scenario, stop_angle_deg: float = DEFAULT_ANGLE_LIMIT_DEG
     notes = []
     for i, step in enumerate(steps):
         system, changes, status, message = _run_once(scenario, stop_angle_deg, step)
-        result = SimResult(scenario, status, message=message, changes=changes)
+        result = SimResult(scenario, status, message=message, changes=changes,
+                           tripped=getattr(system, "tripped_branch", None))
         if status != "pf_fail":
             result.t_reached = float(system.dae.t)
             if system.dae.ts.t is not None and len(system.dae.ts.t) > 1:
@@ -362,7 +417,7 @@ def simulate(scenario: Scenario, stop_angle_deg: float = DEFAULT_ANGLE_LIMIT_DEG
     f = scenario.fault
     init_failed = INIT_FAILED in result.message
     if (bracket and result.status == "sim_fail" and not init_failed and f is not None
-            and f.x_pu <= BOLTED_X_MAX_PU):
+            and f.r_pu == 0 and f.x_pu <= BOLTED_X_MAX_PU):
         for x in BRACKET_X_PU:
             diag = simulate(replace(scenario, fault=replace(f, x_pu=x)), stop_angle_deg,
                             step_s, retry, bracket=False)

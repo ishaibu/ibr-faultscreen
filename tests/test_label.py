@@ -93,3 +93,23 @@ def test_failed_simulation_is_risky():
     lab = label(r, SETTINGS)
     assert lab.risky and lab.flags["sim_fail"] is True
     assert lab.summary()["label"] == "RISKY"
+
+
+def test_angle_spread_max_is_recorded():
+    import pytest
+    """The largest rotor-angle spread is kept on every label (for a stability margin)."""
+    import numpy as np
+    from ibr_faultscreen.criteria import CriteriaSettings
+    from ibr_faultscreen.label import label
+    from ibr_faultscreen.scenario import FaultSpec, Scenario
+    from ibr_faultscreen.simulate import SimResult, Trajectories
+    t = np.linspace(0, 3, 301)
+    delta = np.column_stack([np.zeros_like(t), np.radians(30 + 50 * np.exp(-((t - 1.3) ** 2) / 0.02))])
+    tr = Trajectories(t=t, bus_ids=[1], v=np.ones((t.size, 1)), machine_ids=["g1", "g2"],
+                      delta=delta, omega=np.ones_like(delta), a=np.zeros((t.size, 1)), fn_hz=60.0,
+                      ibr_ids=[], ibr_bus=[], ibr_hv_bus=[], ibr_ip=np.empty((t.size, 0)),
+                      ibr_iq=np.empty((t.size, 0)), ibr_imax=np.empty(0))
+    res = SimResult(Scenario("x", fault=FaultSpec(1, clear_time=0.1), t_end=3.0), "completed", traj=tr)
+    lab = label(res, CriteriaSettings())
+    assert lab.angle_max_deg == pytest.approx(80.0, abs=0.5)
+    assert lab.summary()["angle_spread_max_deg"] == pytest.approx(80.0, abs=0.5)

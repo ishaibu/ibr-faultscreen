@@ -4,6 +4,103 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+## [0.5.0] - 2027-01-02
+
+### Added
+- Demo explorer: fault type (three-phase or SLG) and "after clearing" (network
+  restored, or the most heavily loaded branch at the fault bus opened) controls,
+  nine clearing times (2 to 30 cycles), and a rotor-angle critical clearing time
+  range for each case. Links such as `#explore=g26-b16-c6-slg-trip`; older links
+  still open. Buses where no branch can be opened without splitting the network
+  (19 and 20) show "no line-trip case".
+- Single-line-to-ground (SLG) faults (`fault_type: slg` in scenario files,
+  `--fault-type slg` for `cct`). ANDES is a positive-sequence simulator, so an
+  SLG fault is represented by the standard symmetrical-component equivalent: a
+  shunt Z2 + Z0 + 3 Zf at the faulted bus. The negative- and zero-sequence
+  networks are built from the case with typical assumptions in a new
+  sequence-data file (`data/sequence_data.yaml`; `--sequence-data` to use your
+  own). Checked by a two-bus hand calculation and against pandapower's IEC 60909
+  single-phase short circuit on all 29 load buses of the IEEE 39-bus case
+  (`tools/check_sequence_pandapower.py`; largest difference 3e-6 %).
+- Per-phase ride-through check for SLG faults. PRC-029-1 and PRC-029-2,
+  Attachment 1, note 5, apply the tables to "the voltage max/min of
+  phase-to-neutral or phase-to-phase" voltage at the high side of the main
+  power transformer. The phase voltages are rebuilt from symmetrical components
+  while the fault is on; the low-voltage bands use the lowest phase and the
+  high-voltage bands the highest. New setting `ride_through_voltage`
+  (`phase_to_neutral` default, `phase_to_phase`, `positive_sequence`) and
+  option `--rt-voltage`.
+- Faults cleared by opening a branch (`trip: a-b` in scenario files,
+  `--trip a-b` for `cct`): the branch between buses a and b, which must connect
+  to the faulted bus, opens at the clearing instant, so the network after the
+  fault is weaker. Branches whose opening would split the network (such as
+  generator step-up transformers) are refused. Checked against a hand-calculated
+  single-machine critical clearing time with a weaker post-fault network
+  (0.142 s simulated vs. 0.1425 s by the equal-area criterion). The sampled
+  dataset clears two thirds of its faults this way (`--trip-share`); the
+  explorer adds, at each fault bus, the branch with the largest base-case flow.
+  New column `trip_branch`; two new features (`line_trip`,
+  `post_fault_sc_ratio`).
+- Rotor-angle stability margin: `angle_spread_max_deg` (largest rotor-angle
+  spread between machines) and `angle_ratio` (that spread / the angle limit;
+  0.8 to 1 is a near miss) in every results file, with an "Angle use" column
+  and a "Rotor-angle margin" chart in the dashboard.
+- `--load-model` for the simulation: constant impedance (default, unchanged),
+  constant current, constant-current P with constant-impedance Q, or your own
+  ZIP shares.
+- Dataset sampling: fault type (`--slg-share`, default 0.5), clearing time 2 to
+  30 cycles (was 3 to 18), load 0.70 to 1.10 × base (was 0.90 to 1.10). New
+  columns `fault_type`, `clear_cycles_nearest`, `sequence_data`, `load_model`.
+- New features for the screening models: fault type, negative- and
+  zero-sequence Thevenin impedance at the fault bus, X0/X2, the fault shunt
+  impedance and the zero-sequence distance to the nearest IBR. Datasets made
+  with earlier releases still train with the earlier feature set.
+- `train --compare`: compares the rule, logistic and gbm models with five
+  candidates (monotonic gbm, calibrated gbm, random forest, one model per
+  failure mode, and a margin model) over repeated runs, and states which
+  default the decision rule picks.
+- Explorer scenario list: both fault types and nine clearing times (2, 3, 5,
+  6, 9, 12, 18, 24 and 30 cycles).
+- Dashboard: Fault type and Load filters; the clearing-time slider snaps to the
+  nine standard steps; RISKY share by fault type and by load level; failure
+  modes by fault type; fault type and load columns; settings chips for fault
+  types, clearing range, load range, load model, sequence data and the
+  ride-through voltage. Trajectories of an SLG fault add a per-phase voltage
+  panel at the IBR buses.
+- Report: settings line and a fault-type column.
+- Equal-area view: move the cursor over the chart (or touch it) to read the
+  equivalent rotor angle, time, Pe, Pm, Pm − Pe and the accelerating and
+  decelerating areas accumulated so far, with markers on both curves.
+
+### Changed
+- Default recall target raised from 0.95 to 0.99 (`train --recall`). On the
+  exhaustive explorer grid, scored by models that never saw each fault bus, 0.95
+  caught 89.7% of RISKY cases while simulating 40%; 0.99 caught 98.1% while
+  simulating 62%. `--recall 0.95` keeps the earlier behavior.
+- `screen --borderline` now defaults to 0 (was 0.15). With the lower 0.99
+  threshold, a fixed 0.15 band would send nearly every scenario to simulation;
+  the recall target now sets the safety margin.
+- `ibr-faultscreen example` runs six scenarios (adds one SLG fault).
+- Results from 0.5.0 (20,000-scenario dataset, 258,048-run explorer) replace the
+  0.4.0 numbers in the README, the demo and the Colab notebook.
+- Bad input values (for example a tripped branch that does not connect to the
+  faulted bus, or duplicate scenario ids) now end with a one-line
+  `error: ...` message and exit code 2 instead of a Python traceback.
+
+### Fixed
+- Equal-area view: when the electrical power just after clearing is still below
+  the mechanical power, the machines keep gaining energy until the two meet. That
+  piece is now part of the accelerating area (the textbook construction) instead
+  of being netted out of the decelerating area, and a point is inserted exactly
+  where Pe crosses Pm. The shading no longer shows a blue sliver above a curve
+  that is still below Pm. The energy balance (accelerating minus decelerating) is
+  unchanged.
+- Printing the dashboard or report: bars and colors print without the
+  browser's "Background graphics" option; light colors in print also in dark
+  mode; views with no data no longer print as empty pages; the first view
+  starts on page 1; long tables continue across pages instead of overlapping
+  the content below; the browser's own print command draws every view first.
+
 ## [0.4.0] - 2026-12-12
 
 Results are unchanged: the same simulations, labels, model and demo dataset

@@ -166,3 +166,45 @@ def test_report_footer_and_theme(tmp_path):
     assert 'href="https://doi.org/10.5281/zenodo.23290449"' in f and "GPL-3.0-or-later" in f
     page = build_report(ROWS, tmp_path / "r.html").read_text("utf-8")
     assert footer_line() in page and 'data-theme="dark"' in page and "fonts.googleapis" not in page
+
+
+def test_print_keeps_colors_and_skips_empty_views():
+    """Print: colors without the browser's background option, light colors even in
+    dark mode, no empty pages for views without data, first view on page 1."""
+    from ibr_faultscreen import dashboard as dmod
+    css = dmod._CSS
+    pr = css[css.index("@media print{"):]
+    assert "print-color-adjust:exact" in pr
+    assert ":root:not(#_print)" in pr
+    assert ".view.na{display:none!important}" in pr
+    assert "#v-overview{break-before:auto}" in pr
+    js = dmod._APP_JS
+    assert "classList.toggle('na', !available(v[0]))" in js
+    assert "addEventListener('beforeprint', drawAll)" in js
+
+
+def test_fault_type_and_load_in_dashboard_rows():
+    from ibr_faultscreen.dashboard import dashboard_data, run_settings
+    rows = [{"scenario_id": "a", "fault_bus": 16, "clear_time_s": 0.1, "load_scale": 0.7,
+             "fault_type": "slg", "label": "OK", "status": "completed", "ibrs": ""},
+            {"scenario_id": "b", "fault_bus": 16, "clear_time_s": 0.4, "load_scale": 1.1,
+             "fault_type": "3ph", "label": "OK", "status": "completed", "ibrs": ""}]
+    d = dashboard_data(rows)
+    assert [r[14] for r in d["rows"]] == ["S", "3"]
+    labels = dict(run_settings(rows))
+    assert labels["Fault types"] == "three-phase 1, SLG 1"
+    assert labels["Clearing"] == "6–24 cycles"
+    assert labels["Load"] == "0.70–1.10 × base"
+    assert labels["Sequence data"] == "built-in typical values"
+
+
+def test_line_trip_and_angle_margin_in_dashboard_rows():
+    from ibr_faultscreen.dashboard import dashboard_data, run_settings
+    rows = [{"scenario_id": "a", "fault_bus": 16, "clear_time_s": 0.1, "trip_branch": "16-17",
+             "angle_ratio": 0.85, "label": "OK", "status": "completed", "ibrs": ""},
+            {"scenario_id": "b", "fault_bus": 16, "clear_time_s": 0.1, "trip_branch": "",
+             "angle_ratio": 0.4, "label": "OK", "status": "completed", "ibrs": ""}]
+    d = dashboard_data(rows)
+    assert [r[15] for r in d["rows"]] == ["16-17", ""]
+    assert [r[16] for r in d["rows"]] == [0.85, 0.4]
+    assert dict(run_settings(rows))["Line trips"] == "1 of 2 faults cleared by opening a branch"

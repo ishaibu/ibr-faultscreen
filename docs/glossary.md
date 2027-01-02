@@ -6,6 +6,12 @@ Abbreviations and terms used in IBR-FaultScreen, its reports and its documents.
 
 | Term | Stands for | Meaning here |
 |---|---|---|
+| X0/X2 | Zero- to negative-sequence reactance ratio | At a bus, how solidly it is grounded; a low value means a stronger ground path and a larger SLG fault current |
+| Z0, Z2 | Zero- and negative-sequence impedance | The impedances of the zero- and negative-sequence networks, used for unbalanced faults |
+| Fortescue | Symmetrical components | Any set of three phase voltages can be written as positive-, negative- and zero-sequence parts; used to rebuild phase voltages during an SLG fault |
+| Angle ratio | Rotor-angle margin | Largest rotor-angle spread between machines divided by the angle limit; above 1 fails, 0.8 to 1 is a near miss |
+| Normal Clearing | NERC Glossary term | "A protection system operates as designed and the fault is cleared in the time normally expected with proper functioning of the installed protection systems." (NERC Glossary of Terms; effective July 1, 2008) |
+| Delayed Fault Clearing | NERC Glossary term | "Fault clearing consistent with correct operation of a breaker failure protection system and its associated breakers, or of a backup protection system with an intentional time delay." (NERC Glossary of Terms; effective July 1, 2008). Not modeled by the tool |
 | IBR | Inverter-based resource | Solar, wind (type 3/4) or battery storage connected through power electronics |
 | BESS | Battery energy storage system | A battery plant; here it must be discharging or idle (charging is not modeled) |
 | POI | Point of interconnection | Where a plant connects to the grid |
@@ -14,7 +20,7 @@ Abbreviations and terms used in IBR-FaultScreen, its reports and its documents.
 | RMS simulation | Root mean square | Phasor (positive-sequence) dynamic simulation, as in PSS/E or PSLF |
 | EMT | Electromagnetic transient | Detailed waveform simulation (PSCAD-type); not done by this tool |
 | SMIB | Single machine, infinite bus | The textbook one-generator test case used to check the CCT method |
-| SLG | Single line to ground | An unbalanced fault type; not modeled (balanced three-phase faults only) |
+| SLG | Single line to ground | An unbalanced fault on one phase; simulated through its positive-sequence equivalent (shunt Z2 + Z0 + 3Zf) |
 | pu | Per unit | A value divided by its base (for example 1.05 pu voltage = 105% of nominal) |
 | RoCoF | Rate of change of frequency | How fast frequency moves after a disturbance (Hz/s) |
 | MVA, MW | Megavolt-ampere, megawatt | Apparent and active power |
@@ -76,7 +82,7 @@ Abbreviations and terms used in IBR-FaultScreen, its reports and its documents.
 | GBM | Gradient boosting machine | Many small decision trees added one after another; the main model (`gbm`) |
 | Logistic regression | — | A simple straight-line probability model; a baseline |
 | Rule baseline | — | "RISKY if clearing time is long or SCR is low"; the bar the learned model must beat |
-| Recall | — | Share of truly RISKY scenarios the screen catches (the tool aims for 0.95) |
+| Recall | — | Share of truly RISKY scenarios the screen sends to simulation (the default target is 0.99; `--recall` changes it) |
 | Precision | — | Share of flagged scenarios that are truly RISKY |
 | AUC | Area under the ROC curve (ROC = receiver operating characteristic) | Chance that a random RISKY scenario is ranked above a random OK one: 0.5 = guessing, 1.0 = perfect |
 | AP | Average precision | Summary of precision across all recall levels; guessing scores the share of RISKY scenarios |

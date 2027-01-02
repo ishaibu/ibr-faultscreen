@@ -5,7 +5,9 @@ Used by tools/build_demo.py. The data come from tools/explorer_data.py
 simulation: every combination the visitor can pick was simulated in advance.
 
 Shareable links: #explore=g26-b16-c6 opens the explorer with IBRs on
-generators 2 and 6, a fault at bus 16, cleared in 6 cycles.
+generators 2 and 6, a three-phase fault at bus 16, cleared in 6 cycles with the
+network restored. Add -slg for a single-line-to-ground fault and -trip for the
+line-trip case (#explore=g26-b16-c6-slg-trip). Links from 0.2 to 0.4 still work.
 """
 
 from __future__ import annotations
@@ -51,7 +53,8 @@ CSS = """
 .xp-card p { margin:6px 0; font-size:13.5px; line-height:1.5; }
 .xp-sub { color:var(--ink2); font-size:13px; }
 .pill.unk { background:#ecebe6; color:#55544f; }
-.strip { display:grid; grid-template-columns:repeat(5, minmax(0, 1fr)); gap:6px; margin:8px 0 2px; }
+.strip { display:grid; grid-template-columns:repeat(auto-fill, minmax(62px, 1fr)); gap:6px; margin:8px 0 2px; }
+.cct { background:var(--soft); border-radius:10px; padding:8px 12px; margin-top:8px; font-size:13px; }
 .strip button { font:inherit; font-size:12px; border-radius:8px; border:1px solid var(--line); padding:6px 2px; cursor:pointer;
   background:#fff; color:var(--ink); line-height:1.3; }
 .strip button b { display:block; font-size:12.5px; }
@@ -79,13 +82,19 @@ CSS = """
 
 HTML = """
 <section id="explore"><h2>Build your own grid</h2>
-<p class="muted">Pick which synchronous generators become IBRs (solar), where the three-phase fault happens and how fast it is
-cleared. Every combination here was simulated in advance with IBR-FaultScreen: 256 IBR sets × 29 fault buses × 5 clearing
-times = 37,120 runs on the IEEE 39-bus system at base load. The map colors every fault bus by its result for your
-choice; tap a bus to see why. The "screen view" on each case uses a screening model trained without that fault bus
-(the list of solver-hard buses that are always simulated comes from the whole training dataset).</p>
+<p class="muted">Pick which synchronous generators become IBRs (solar), the fault type, where the fault happens, how fast it
+is cleared, and whether clearing opens a line. Every combination here was simulated in advance with IBR-FaultScreen on the
+IEEE 39-bus system at base load: 256 IBR sets × 29 fault buses × 2 fault types × 9 clearing times, each with the network
+restored and, at 27 of the 29 buses, also with the most heavily loaded branch at the bus opened (258,048 runs). The map
+colors every fault bus by its result for your choice; tap a bus to see why. The "screen view" on each case uses a
+screening model trained without that fault bus (the list of solver-hard buses that are always simulated comes from the
+whole training dataset).</p>
 <div class="xp-ctl"><span class="lbl">IBRs replace</span><div class="gens" id="xpGens" role="group" aria-label="Generators replaced by IBRs"></div></div>
+<div class="xp-ctl"><span class="lbl">Fault</span><div class="seg" id="xpKind" role="group" aria-label="Fault type">
+  <button type="button" data-k="0">Three-phase</button><button type="button" data-k="1">Single-line-to-ground</button></div></div>
 <div class="xp-ctl"><span class="lbl">Clearing time</span><div class="seg" id="xpCyc" role="group" aria-label="Fault clearing time"></div></div>
+<div class="xp-ctl"><span class="lbl">After clearing</span><div class="seg" id="xpTrip" role="group" aria-label="What clearing does">
+  <button type="button" data-t="0">Network restored</button><button type="button" data-t="1">Open the heaviest branch at the bus</button></div></div>
 <p class="xp-msg" id="xpMsg" aria-live="polite"></p>
 <div class="xp-grid">
   <div><div class="xmap" id="xpMap"></div>
@@ -94,6 +103,7 @@ choice; tap a bus to see why. The "screen view" on each case uses a screening mo
       <span><i style="background:#e2683f"></i>RISKY</span>
       <span><i style="background:#e2683f;border:2px solid #7a2a10"></i>RISKY (bolted run unsolvable, milder fault RISKY)</span>
       <span><i style="background:#e3e2dd;border:1.5px dashed #8a8984"></i>unknown (solver could not decide)</span>
+      <span><i style="background:#f6f6f4;border:1.5px dotted #b5b4ae"></i>no line-trip case at this bus</span>
       <span><i class="sq" style="background:var(--teal)"></i>IBR</span>
       <span><i class="sq" style="background:#fff;border:1.5px solid #9a9993"></i>synchronous generator</span>
     </div>
@@ -136,16 +146,20 @@ JS = r"""
   var NS = 'http://www.w3.org/2000/svg';
   var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   var CYC = D.cycles, BUS = D.buses, NB = BUS.length, NC = CYC.length;
+  var KINDS = D.kinds || ['3ph'], NK = KINDS.length, TRIPS = D.trips || {}, NT = D.trips ? 2 : 1;
   var comboIdx = {}; D.combos.forEach(function (c, i) { comboIdx[c] = i; });
   var COL = {O: ['#d8efe2', '#1b7a46', ''], R: ['#e2683f', '#b8401c', ''], C: ['#e2683f', '#7a2a10', ''],
-             U: ['#e3e2dd', '#8a8984', '4 3'], T: ['#e3e2dd', '#8a8984', '4 3']};
-  var NAME = {O: 'OK', R: 'RISKY', C: 'RISKY (confirmed)', U: 'Unknown', T: 'Unknown'};
-  var TONE = {O: 'good', R: 'bad', C: 'bad', U: 'unk', T: 'unk'};
+             U: ['#e3e2dd', '#8a8984', '4 3'], T: ['#e3e2dd', '#8a8984', '4 3'], '-': ['#f6f6f4', '#b5b4ae', '2 2']};
+  var NAME = {O: 'OK', R: 'RISKY', C: 'RISKY (confirmed)', U: 'Unknown', T: 'Unknown', '-': 'No line trip here'};
+  var TONE = {O: 'good', R: 'bad', C: 'bad', U: 'unk', T: 'unk', '-': 'unk'};
+  var KN = {'3ph': 'three-phase', slg: 'single-line-to-ground'};
   function $(id) { return document.getElementById(id); }
   function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]; }); }
-  function idx(gens, bus, ci) { return comboIdx[gens.slice().sort().join('')] * NB * NC + (bus - 1) * NC + ci; }
-  function rec(gens, bus, ci) {
-    var i = idx(gens, bus, ci), sh = D.s.substr(4 * i, 4);
+  function idx(gens, bus, ci, t, k) {
+    return (((comboIdx[gens.slice().sort().join('')] * NB + (bus - 1)) * NT + (t || 0)) * NK + (k || 0)) * NC + ci; }
+  function rec(gens, bus, ci, t, k) {
+    if (t === undefined) { t = st.t; k = st.k; }
+    var i = idx(gens, bus, ci, t, k), sh = D.s.substr(4 * i, 4);
     return {v: D.v[i], m: parseInt(D.m[i], 16), s: sh === '----' ? null : parseInt(sh, 16) / 65535, d: +D.d[i],
             f: D.f ? D.f[i] === '1' : null, text: D.texts[D.r[i]], thr: D.thr[String(bus)]};
   }
@@ -235,7 +249,22 @@ JS = r"""
   }
 
   // ---------------------------------------------------------------- explorer state
-  var st = {gens: [], bus: 16, ci: 2}, view = null;
+  var st = {gens: [], bus: 16, ci: CYC.indexOf(6) >= 0 ? CYC.indexOf(6) : 0, t: 0, k: 0}, view = null;
+  function caseText(k, t, bus) { return KN[KINDS[k]] + ' fault' + (t ? ', clearing opens line ' + (TRIPS[String(bus)] || '(none possible)') : ', network restored'); }
+  function cctHTML(gens, bus, t, k) {
+    // Rotor-angle critical clearing time range from the nine clearing times (angle bit of the failure modes).
+    var lastOK = null, firstBad = null, unk = false;
+    for (var j = 0; j < NC; j++) { var rr = rec(gens, bus, j, t, k);
+      if (rr.v === '-') return '';
+      if (rr.v === 'U' || rr.v === 'T') { unk = true; continue; }
+      if (rr.m & 1) { firstBad = j; break; } lastOK = j; }
+    var h = '<div class="cct"><b>Rotor-angle margin:</b> ';
+    if (firstBad === null) h += 'the machines stayed in step at every clearing time up to ' + CYC[NC - 1] + ' cycles' + (unk ? ' that could be solved' : '') + '.';
+    else if (lastOK === null) h += 'the machines lost synchronism even at ' + CYC[firstBad] + ' cycles.';
+    else h += 'critical clearing time between <b>' + CYC[lastOK] + ' and ' + CYC[firstBad] + ' cycles</b> (' + ms(CYC[lastOK]) + '–' + ms(CYC[firstBad]) + ' ms)' +
+      (unk ? '; some clearing times in between had an unknown outcome' : '') + '.';
+    return h + ' <span class="muted">Rotor angle only; RISKY can also come from ride-through.</span></div>';
+  }
   function gensText(g) { return g.length ? 'IBRs on generator' + (g.length > 1 ? 's ' : ' ') + g.join(', ') : 'no IBRs'; }
   function pair(r) {   // score and threshold printed so the digits never contradict "above"/"below"
     for (var n = 3; n <= 6; n++) { var a = r.s.toFixed(n), b = r.thr.toFixed(n);
@@ -254,7 +283,7 @@ JS = r"""
     else if (r.d === 1) h += '<code>screen</code> would send it to simulation.';
     else h += '<code>screen</code> would report it as "predicted OK" without simulating.';
     var risky = r.v === 'R' || r.v === 'C', unk = r.v === 'U' || r.v === 'T';
-    if (risky && r.d === 0) h += ' <b style="color:#b8401c">Missed:</b> the simulation says RISKY. The screen aims to catch 95% of RISKY cases, which is why predictions are always labeled as predictions.';
+    if (risky && r.d === 0) h += ' <b style="color:#b8401c">Missed:</b> the simulation says RISKY. The screen aims to catch 99% of RISKY cases (it caught 98% on this explorer), which is why predictions are always labeled as predictions.';
     else if (risky) h += ' <b style="color:#1b7a46">Caught.</b>';
     else if (unk && r.d === 0) h += ' <b style="color:#b8401c">Not simulated,</b> although the outcome is unknown.';
     else if (r.v === 'O' && r.d === 1) h += ' A false alarm: it costs one simulation, which then shows OK.';
@@ -264,10 +293,13 @@ JS = r"""
   function render(push) {
     paint(view, st.gens, st.ci, st.bus);
     var r = rec(st.gens, st.bus, st.ci), c = CYC[st.ci];
-    var counts = {O: 0, R: 0, C: 0, U: 0, T: 0};
+    var counts = {O: 0, R: 0, C: 0, U: 0, T: 0, '-': 0};
     BUS.forEach(function (b) { counts[rec(st.gens, b, st.ci).v]++; });
-    $('xpSum').innerHTML = 'With ' + gensText(st.gens) + ' and clearing in ' + c + ' cycles: <b>' + (counts.R + counts.C) +
-      '</b> of 29 fault buses RISKY, <b>' + counts.O + '</b> OK' + (counts.U + counts.T ? ', <b>' + (counts.U + counts.T) + '</b> unknown' : '') + '.';
+    var nb = 29 - counts['-'];
+    $('xpSum').innerHTML = 'With ' + gensText(st.gens) + ', a ' + KN[KINDS[st.k]] + ' fault cleared in ' + c + ' cycles' +
+      (st.t ? ' by opening the heaviest branch' : '') + ': <b>' + (counts.R + counts.C) +
+      '</b> of ' + nb + ' fault buses RISKY, <b>' + counts.O + '</b> OK' + (counts.U + counts.T ? ', <b>' + (counts.U + counts.T) + '</b> unknown' : '') + '.' +
+      (counts['-'] ? ' ' + counts['-'] + ' buses have no line-trip case.' : '');
     var modes = [];
     if (r.m & 1) modes.push('rotor angle'); if (r.m & 2) modes.push('voltage recovery');
     if (r.m & 4) modes.push('IBR ride-through'); if (r.m & 8) modes.push('frequency');
@@ -278,15 +310,21 @@ JS = r"""
         ';border-color:' + col[1] + (rr.v === 'R' || rr.v === 'C' ? ';color:#fff' : '') + '"><b>' + cy + ' cyc</b>' + NAME[rr.v].replace(' (confirmed)', '') + '</button>';
     });
     strip += '</div>';
+    if (r.v === '-') {
+      $('xpCard').innerHTML = '<h3>Fault at bus ' + st.bus + ' <span class="pill unk">No line trip here</span></h3><p>' + esc(r.text) + '</p>' +
+        '<p>Choose "Network restored" to see this bus.</p>';
+    } else {
     $('xpCard').innerHTML = '<h3>Fault at bus ' + st.bus + ' <span class="pill ' + TONE[r.v] + '">' + NAME[r.v] + '</span></h3>' +
-      '<p class="xp-sub">' + esc(gensText(st.gens)) + ' · cleared in ' + c + ' cycles (' + ms(c) + ' ms) · base load</p>' +
+      '<p class="xp-sub">' + esc(gensText(st.gens)) + ' · ' + esc(caseText(st.k, st.t, st.bus)) + ' · cleared in ' + c + ' cycles (' + ms(c) + ' ms) · base load</p>' +
       (modes.length ? '<p><b>Failure mode:</b> ' + modes.join(', ') + '</p>' : '') +
       '<p>' + esc(r.text) + '</p><p class="xp-sub" style="margin-top:10px">Same grid and fault, other clearing times:</p>' + strip +
-      screenHTML(r, st.bus);
+      cctHTML(st.gens, st.bus, st.t, st.k) + screenHTML(r, st.bus);
+    }
     Array.prototype.forEach.call($('xpCard').querySelectorAll('.strip button'), function (b) {
       b.addEventListener('click', function () { st.ci = +b.getAttribute('data-ci'); syncCtl(); render(true); });
     });
-    if (push) { var h = '#explore=g' + (st.gens.slice().sort().join('') || '0') + '-b' + st.bus + '-c' + CYC[st.ci];
+    if (push) { var h = '#explore=g' + (st.gens.slice().sort().join('') || '0') + '-b' + st.bus + '-c' + CYC[st.ci] +
+      (st.k ? '-slg' : '') + (st.t ? '-trip' : '');
       if (location.hash !== h) history.replaceState(null, '', h); }
   }
   function syncCtl() {
@@ -294,6 +332,11 @@ JS = r"""
       b.setAttribute('aria-pressed', st.gens.indexOf(+b.getAttribute('data-g')) >= 0 ? 'true' : 'false'); });
     Array.prototype.forEach.call($('xpCyc').children, function (b) {
       b.setAttribute('aria-pressed', +b.getAttribute('data-ci') === st.ci ? 'true' : 'false'); });
+    Array.prototype.forEach.call($('xpKind').children, function (b) {
+      b.setAttribute('aria-pressed', +b.getAttribute('data-k') === st.k ? 'true' : 'false'); });
+    Array.prototype.forEach.call($('xpTrip').children, function (b) {
+      b.setAttribute('aria-pressed', +b.getAttribute('data-t') === st.t ? 'true' : 'false'); });
+    $('xpKind').parentNode.hidden = NK < 2; $('xpTrip').parentNode.hidden = NT < 2;
   }
   function toggleGen(g) {
     var i = st.gens.indexOf(g); $('xpMsg').textContent = '';
@@ -303,13 +346,13 @@ JS = r"""
     st.gens.sort(); syncCtl(); render(true);
   }
   function parseHash() {
-    var m = /^#explore=g(\d*)-b(\d+)-c(\d+)$/.exec(location.hash || '');
+    var m = /^#explore=g(\d*)-b(\d+)-c(\d+)(-slg)?(-trip)?$/.exec(location.hash || '');
     if (!m) return false;
     var gens = m[1] === '0' ? [] : m[1].split('').map(Number).filter(function (g) { return g >= 1 && g <= 9; });
     gens = gens.filter(function (g, i) { return gens.indexOf(g) === i; }).sort();
     var bus = +m[2], ci = CYC.indexOf(+m[3]);
     if (gens.length > 4 || bus < 1 || bus > 29 || ci < 0) return false;
-    st = {gens: gens, bus: bus, ci: ci}; return true;
+    st = {gens: gens, bus: bus, ci: ci, k: m[4] && NK > 1 ? 1 : 0, t: m[5] && NT > 1 ? 1 : 0}; return true;
   }
   function initExplorer() {
     for (var g = 1; g <= 9; g++) (function (g) {
@@ -320,6 +363,10 @@ JS = r"""
       var b = document.createElement('button'); b.type = 'button'; b.textContent = c + ' cyc'; b.setAttribute('data-ci', j);
       b.title = ms(c) + ' ms'; b.addEventListener('click', function () { st.ci = j; syncCtl(); render(true); });
       $('xpCyc').appendChild(b); });
+    Array.prototype.forEach.call($('xpKind').children, function (b) {
+      b.addEventListener('click', function () { st.k = +b.getAttribute('data-k'); syncCtl(); render(true); }); });
+    Array.prototype.forEach.call($('xpTrip').children, function (b) {
+      b.addEventListener('click', function () { st.t = +b.getAttribute('data-t'); syncCtl(); render(true); }); });
     var fromHash = parseHash();
     view = drawMap($('xpMap'), {interactive: true, label: 'IEEE 39-bus map: tap a generator to make it an IBR, tap a bus to fault it',
       onClick: function (b) { if (b >= 30) { if (b <= 38) toggleGen(b - 29); } else { st.bus = b; render(true); } }});
@@ -328,9 +375,11 @@ JS = r"""
     $('xpRand').addEventListener('click', function () {
       var n = Math.floor(Math.random() * 5), pool = [1, 2, 3, 4, 5, 6, 7, 8, 9], g = [];
       while (g.length < n) g.push(pool.splice(Math.floor(Math.random() * pool.length), 1)[0]);
-      st = {gens: g.sort(), bus: 1 + Math.floor(Math.random() * 29), ci: Math.floor(Math.random() * NC)};
+      st = {gens: g.sort(), bus: 1 + Math.floor(Math.random() * 29), ci: Math.floor(Math.random() * NC),
+            k: Math.floor(Math.random() * NK), t: Math.floor(Math.random() * NT)};
       $('xpMsg').textContent = ''; syncCtl(); render(true); });
-    $('xpReset').addEventListener('click', function () { st = {gens: [], bus: 16, ci: 2}; $('xpMsg').textContent = ''; syncCtl(); render(true); });
+    $('xpReset').addEventListener('click', function () { st = {gens: [], bus: 16, ci: CYC.indexOf(6) >= 0 ? CYC.indexOf(6) : 0, t: 0, k: 0};
+      $('xpMsg').textContent = ''; syncCtl(); render(true); });
     $('xpCopy').addEventListener('click', function () {
       render(true); var url = location.href, btn = $('xpCopy');
       function done(t) { btn.textContent = t; setTimeout(function () { btn.textContent = 'Copy link to this case'; }, 1800); }
@@ -350,8 +399,9 @@ JS = r"""
   var q = {n: 0, you: 0, model: 0, cur: null, done: false, view: null};
   var known = []; for (var i = 0; i < D.v.length; i++) if (D.v[i] === 'O' || D.v[i] === 'R' || D.v[i] === 'C') known.push(i);
   function decode(i) {
-    var ci = i % NC, bus = Math.floor(i / NC) % NB + 1, combo = D.combos[Math.floor(i / (NC * NB))];
-    return {gens: combo ? combo.split('').map(Number) : [], bus: bus, ci: ci};
+    var ci = i % NC, r1 = Math.floor(i / NC), k = r1 % NK, r2 = Math.floor(r1 / NK), t = r2 % NT, r3 = Math.floor(r2 / NT);
+    var bus = r3 % NB + 1, combo = D.combos[Math.floor(r3 / NB)];
+    return {gens: combo ? combo.split('').map(Number) : [], bus: bus, ci: ci, t: t, k: k};
   }
   function pick() {     // half RISKY, half OK, at random
     var wantRisky = Math.random() < 0.5;
@@ -359,18 +409,20 @@ JS = r"""
       if ((D.v[i] !== 'O') === wantRisky) return i; }
     return known[Math.floor(Math.random() * known.length)];
   }
-  function paintQuiz() { var c = decode(q.cur); paint(q.view, c.gens, q.done ? c.ci : null, c.bus); }
+  function paintQuiz() { var c = decode(q.cur), keep = {t: st.t, k: st.k}; st.t = c.t; st.k = c.k;
+    paint(q.view, c.gens, q.done ? c.ci : null, c.bus); st.t = keep.t; st.k = keep.k; }
   function ask() {
     q.cur = pick(); q.done = false; var c = decode(q.cur), cy = CYC[c.ci];
     $('qN').textContent = q.n + 1; $('qProg').style.width = (q.n * 10) + '%';
-    $('qText').innerHTML = esc(gensText(c.gens).replace(/^./, function (s) { return s.toUpperCase(); })) + '. A bolted three-phase fault at <b>bus ' +
-      c.bus + '</b> is cleared in <b>' + cy + ' cycles</b> (' + ms(cy) + ' ms), base load. <b>RISKY or OK?</b>';
+    $('qText').innerHTML = esc(gensText(c.gens).replace(/^./, function (s) { return s.toUpperCase(); })) + '. A bolted ' + KN[KINDS[c.k]] + ' fault at <b>bus ' +
+      c.bus + '</b> is cleared in <b>' + cy + ' cycles</b> (' + ms(cy) + ' ms)' + (c.t ? ' by opening line <b>' + esc(TRIPS[String(c.bus)]) + '</b>' : '') +
+      ', base load. <b>RISKY or OK?</b>';
     $('qReveal').innerHTML = ''; $('qNext').hidden = true; $('qExplore').hidden = true;
     $('qOK').disabled = false; $('qRisky').disabled = false; paintQuiz();
   }
   function answer(guessRisky) {
     if (q.done) return; q.done = true; $('qOK').disabled = true; $('qRisky').disabled = true;
-    var c = decode(q.cur), r = rec(c.gens, c.bus, c.ci), truth = r.v !== 'O';
+    var c = decode(q.cur), r = rec(c.gens, c.bus, c.ci, c.t, c.k), truth = r.v !== 'O';
     var right = guessRisky === truth, modelRisky = modelSaysRisky(r), modelRight = modelRisky === truth;
     q.you += right ? 1 : 0; q.model += modelRight ? 1 : 0; q.n++;
     $('qYou').textContent = q.you; $('qModel').textContent = q.model; $('qProg').style.width = (q.n * 10) + '%';
@@ -378,7 +430,7 @@ JS = r"""
       TONE[r.v] + '">' + NAME[r.v] + '</span><p>' + esc(r.text) + '</p><p class="xp-sub">Screening model: score ' +
       (r.s === null ? 'n/a vs. threshold ' + r.thr.toFixed(3) : pair(r)[0] + ' vs. threshold ' + pair(r)[1]) + ', so it would have said <b>' +
       (modelRisky ? 'RISKY' : 'OK') + '</b> (' + (modelRight ? 'right' : 'wrong') + ').' +
-      (modelRisky && !truth ? ' Its threshold is set low on purpose, to catch 95% of RISKY cases, so it leans toward RISKY: a false alarm only costs one simulation.' : '') +
+      (modelRisky && !truth ? ' Its threshold is set low on purpose, to catch 99% of RISKY cases, so it leans toward RISKY: a false alarm only costs one simulation.' : '') +
       '</p></div>';
     if (q.n >= 10) {
       h += '<p class="qq"><b>Round over: you ' + q.you + ' of 10, the screening model ' + q.model + ' of 10.</b> ' +
@@ -388,7 +440,8 @@ JS = r"""
     } else $('qNext').textContent = 'Next question';
     $('qReveal').innerHTML = h; $('qNext').hidden = false;
     $('qExplore').hidden = false;
-    $('qExplore').setAttribute('href', '#explore=g' + (c.gens.join('') || '0') + '-b' + c.bus + '-c' + CYC[c.ci]);
+    $('qExplore').setAttribute('href', '#explore=g' + (c.gens.join('') || '0') + '-b' + c.bus + '-c' + CYC[c.ci] +
+      (c.k ? '-slg' : '') + (c.t ? '-trip' : ''));
     paintQuiz(); $('qNext').focus({preventScroll: true});
   }
   function initQuiz() {

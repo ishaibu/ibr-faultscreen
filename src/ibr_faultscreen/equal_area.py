@@ -16,8 +16,11 @@ where C is the leading group and N the rest. Torques stand in for powers
 (speed stays close to 1 pu), on the system base.
 
 During the fault Pm > Pe and the equivalent machine gains kinetic energy (the
-accelerating area). After clearing, if Pe rises above Pm it gives the energy
-back (the decelerating area). The first swing is stable when the angle stops
+accelerating area). It keeps gaining energy after clearing until Pe rises above
+Pm, so the accelerating area runs from the fault to that crossing (often the
+crossing is at the clearing instant; when the post-fault Pe starts below Pm,
+the small extra piece belongs to the accelerating area, as in the textbook).
+From the crossing on, Pe above Pm gives the energy back (the decelerating area). The first swing is stable when the angle stops
 increasing; at that point the two areas are equal (energy balance). It is
 unstable when the angle keeps increasing: the energy left over is the
 accelerating area minus the decelerating area used so far.
@@ -72,6 +75,10 @@ class EqualAreaResult:
     pe: np.ndarray | None = None
     t_fault: float = 0.0
     t_clear: float = 0.0
+    #: Index (into t) of the last sample with the fault on, and of the point where
+    #: Pe first rises to Pm after clearing (start of the decelerating area).
+    k_clear: int = 0
+    k_cross: int = 0
     accelerating: float = 0.0              # pu·rad
     decelerating: float = 0.0              # pu·rad, used so far
     stable: bool | None = None             # first swing
@@ -124,6 +131,24 @@ def short_names(ids):
         head, _, tail = s.rpartition("_")
         out.append(f"G{tail}" if head.upper().startswith("GEN") and tail.isdigit() else s)
     return out
+
+
+def _with_crossings(t, d, pm, pe):
+    """Insert a point wherever Pe - Pm changes sign between two samples (linear
+    interpolation), so areas split at Pe = Pm are exact for the trapezoid rule
+    and the shaded areas in the charts meet the curves exactly."""
+    f = pe - pm
+    T, D, PM, PE = [t[0]], [d[0]], [pm[0]], [pe[0]]
+    for i in range(1, len(t)):
+        if f[i - 1] * f[i] < 0:                    # strict sign change
+            a = f[i - 1] / (f[i - 1] - f[i])
+            T.append(t[i - 1] + a * (t[i] - t[i - 1]))
+            D.append(d[i - 1] + a * (d[i] - d[i - 1]))
+            pmx = pm[i - 1] + a * (pm[i] - pm[i - 1])
+            PM.append(pmx)
+            PE.append(pmx)
+        T.append(t[i]); D.append(d[i]); PM.append(pm[i]); PE.append(pe[i])
+    return np.array(T), np.array(D), np.array(PM), np.array(PE)
 
 
 def _not(reason):
@@ -195,15 +220,21 @@ def equal_area(result) -> EqualAreaResult:
     later = bool(stable and result.status == "stopped_angle")
     multi = bool(multi and not stable)
 
-    win = (t >= t1) & (t <= t[k_end])
-    after_clear = (t >= t2) & (t <= t[k_end])
-    acc = float(_trapz((pm - pe)[on], d_eq[on]))
-    dec = float(-_trapz((pm - pe)[after_clear], d_eq[after_clear]))
+    win = np.flatnonzero((t >= t1) & (t <= t[k_end]))
+    tw, dw, pmw, pew = _with_crossings(t[win], d_eq[win], pm[win], pe[win])
+    k_clear = int(np.flatnonzero(tw <= t2 + 1e-9)[-1])
+    # Start of the decelerating area: first point at or after clearing where
+    # Pe >= Pm (a crossing point is inserted there, so the split is exact).
+    up = np.flatnonzero((np.arange(len(tw)) >= k_clear) & (pew - pmw >= -1e-12))
+    k_cross = int(up[0]) if len(up) else len(tw) - 1
+    acc = float(_trapz((pmw - pew)[:k_cross + 1], dw[:k_cross + 1]))
+    dec = float(-_trapz((pmw - pew)[k_cross:], dw[k_cross:])) if len(up) else 0.0
     ids = tr.machine_ids
     return EqualAreaResult(
         applicable=True, leading=[ids[i] for i in sorted(C)], others=[ids[i] for i in sorted(N)],
-        t=t[win], delta_deg=np.degrees(d_eq[win]), pm=pm[win], pe=pe[win],
-        t_fault=float(t1), t_clear=float(t2), accelerating=acc, decelerating=dec,
+        t=tw, delta_deg=np.degrees(dw), pm=pmw, pe=pew,
+        t_fault=float(t1), t_clear=float(t2), k_clear=k_clear, k_cross=k_cross,
+        accelerating=acc, decelerating=dec,
         stable=stable, delta_end_deg=float(np.degrees(d_eq[k_end])), multi_group=multi,
         later_swing_unstable=later, small_swing=bool(small),
         reason=("machines separate into more than two groups; the two-group picture is a "

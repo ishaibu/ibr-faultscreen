@@ -39,7 +39,9 @@ HALO_SHARE = 0.6            # buses at or above this RISKY share get a pulsing h
 LIMITS = [
     "Screening only: it ranks contingencies for detailed study and does not replace an "
     "interconnection study.",
-    "RMS positive-sequence simulation (ANDES): no EMT effects, balanced faults only.",
+    "RMS positive-sequence simulation (ANDES): no EMT effects. Single-line-to-ground faults "
+    "use the positive-sequence equivalent (shunt Z2 + Z0 + 3 Zf) with assumed sequence data; "
+    "IBRs inject no negative-sequence current.",
     "Generic WECC IBR models (REGCA1/REECA1/REPCA1), not a specific manufacturer.",
     "Results depend on the criteria file; check its sources before relying on a verdict.",
 ]
@@ -369,6 +371,7 @@ def normalize_rows(rows):
             r["ibr_pct"] = round(r["ibr_share"] * 100, 1)
         if isinstance(r.get("scr_min"), float) and r["scr_min"] >= 99:
             r["scr_min"] = ""
+        r["fault_kind"] = "SLG" if str(r.get("fault_type") or "").lower() == "slg" else "3φ"
         out.append(r)
     return out
 
@@ -452,8 +455,12 @@ def build_report(rows, out_path, *, title="IBR-FaultScreen report", case="ieee39
                 + _map_svg(layout, edges, gen_buses, ibr_hv, last, tall=True))
 
     top = [r for r in rows if r["risky"]][:5]
+    from .dashboard import run_settings
+    settings_html = " · ".join(f"{_e(k)}: <b>{_e(v)}</b>" for k, v in run_settings(rows))
     top_items = "".join(
-        f"<li><b>{_e(r['scenario_id'])}</b>: fault at bus {_e(r.get('fault_bus'))}, cleared in "
+        f"<li><b>{_e(r['scenario_id'])}</b>: {'single-line-to-ground ' if r['fault_kind'] == 'SLG' else ''}"
+        f"fault at bus {_e(r.get('fault_bus'))}"
+        f"{', cleared by opening ' + _e(r.get('trip_branch')) + ' in ' if r.get('trip_branch') else ', cleared in '}"
         f"{_e(r.get('clear_ms'))} ms with {_e(r.get('n_ibr'))} IBR(s). "
         f"<span class='muted'>{_e(_short(r.get('reasons') or r.get('why') or ''))}</span></li>"
         for r in top) or "<li>No RISKY scenarios.</li>"
@@ -469,7 +476,12 @@ def build_report(rows, out_path, *, title="IBR-FaultScreen report", case="ieee39
     cols = [("Scenario", "scenario_id"), ("Verdict", "verdict"), ("Source", "source")]
     if has_p:
         cols.append(("P(RISKY)", "p_risky"))
-    cols += [("Fault bus", "fault_bus"), ("Clearing (ms)", "clear_ms"), ("IBRs", "ibrs"),
+    cols += [("Fault bus", "fault_bus")]
+    if any(r["fault_kind"] == "SLG" for r in rows):
+        cols.append(("Fault", "fault_kind"))
+    if any(str(r.get("trip_branch") or "").strip() for r in rows):
+        cols.append(("Opened", "trip_branch"))
+    cols += [("Clearing (ms)", "clear_ms"), ("IBRs", "ibrs"),
              ("IBR share (%)", "ibr_pct"), ("Lowest SCR", "scr_min"), ("Load ×", "load_scale"),
              ("Why", "reasons")]
     table = _table(rows, cols, limit=table_limit, linked=set(traces or ()))
@@ -707,8 +719,9 @@ footer a {{ color:var(--teal-d); text-decoration:underline; text-underline-offse
 @keyframes pulse {{ 0% {{ transform:scale(1); opacity:.75; }} 100% {{ transform:scale(2.4); opacity:0; }} }}
 @keyframes grow {{ from {{ width:0; }} }}
 @media (prefers-reduced-motion: reduce) {{ *, *::before, *::after {{ animation:none !important; transition:none !important; }} }}
-@media print {{ :root, :root[data-theme=dark] {{ --ink:#1d2939; --ink2:#5d6b7e; --line:#e4e7ec; --head:#101828; --bg:#fff; --soft:#eef7f7;
+@media print {{ :root:not(#_print), :root:not(#_print)[data-theme=dark] {{ --ink:#1d2939; --ink2:#5d6b7e; --line:#e4e7ec; --head:#101828; --bg:#fff; --soft:#eef7f7;
   --card:#f8f9fb; --hover:#f8f9fb; --edge:#98a2b3; --bad:#d92d20; --warn:#dc6803; --good:#079455; --badbg:#fef3f2; --warnbg:#fffaeb; --goodbg:#ecfdf3; color-scheme:light; }}
+  * {{ -webkit-print-color-adjust:exact; print-color-adjust:exact; }}
   .theme, .mapctl, .ttools, .tabletools, .tchips {{ display:none; }} * {{ animation:none !important; }}
   .tablewrap {{ max-height:none; overflow:visible; }} }}
 </style></head>
@@ -731,6 +744,7 @@ not replace an interconnection study. {_e(dataset_note)}</p>
 <div class="kpi"><span>Unresolved (detailed study)</span><b class="{'warn' if n_unres else ''}">{n_unres}</b></div>
 <div class="kpi"><span>Verified by simulation</span><b>{n - n_pred} of {n}</b></div>
 </div>
+<p class="muted small"><b>Settings used:</b> {settings_html}</p>
 <p><b>Riskiest fault locations:</b> {_e(worst_txt)}.</p>
 <p><b>Top risks:</b></p><ol>{top_items}</ol>
 <p><b>What to study next:</b> run detailed studies (commercial RMS and, where IBRs are close to the fault or the SCR is low, EMT) for the top-ranked scenarios and every "unresolved" one.</p>
@@ -1023,9 +1037,12 @@ _JS = r"""
       '<span><i class="dash" style="border-color:#0b0b0b"></i>mechanical power</span>';
     H('div', 'plegend', lg, wrap);
     if (!e.ok) { H('p', 'muted eactxt', esc(e.text), wrap); return null; }
-    var m = {l: small ? 40 : 50, r: 10, t: 10, b: 30}, Hh = small ? 200 : 240;
+    var m = {l: small ? 40 : 50, r: 14, t: 10, b: 36}, Hh = small ? 200 : 240;
     var svg = S('svg', {width: w, height: Hh, viewBox: '0 0 ' + w + ' ' + Hh, role: 'img',
                         'aria-label': 'Equal-area view: power versus equivalent rotor angle'}, wrap);
+    // Readout below the chart, so the chart never moves under the cursor.
+    var ero = H('div', 'readout eacread', '<span>Hover or touch the chart to read the curves.</span>', wrap);
+    ero.setAttribute('aria-live', 'polite');
     var pw = w - m.l - m.r, ph = Hh - m.t - m.b;
     var x0 = e.xlim[0], x1 = e.xlim[1] > e.xlim[0] ? e.xlim[1] : e.xlim[0] + 1, lo = e.ylim[0], hi = e.ylim[1];
     var X = function (v) { return m.l + (v - x0) / (x1 - x0) * pw; };
@@ -1038,20 +1055,23 @@ _JS = r"""
     var xt = ticks(x0, x1, small ? 4 : 7), xs = xt.length > 1 ? xt[1] - xt[0] : 1;
     xt.forEach(function (v) {
       S('line', {x1: X(v), x2: X(v), y1: m.t, y2: m.t + ph, 'class': 'gl'}, svg);
-      S('text', {x: X(v), y: Hh - 12, 'class': 'ax', 'text-anchor': 'middle'}, svg).textContent = fmtTick(v, xs);
+      S('text', {x: X(v), y: Hh - 20, 'class': 'ax', 'text-anchor': 'middle'}, svg).textContent = fmtTick(v, xs);
     });
-    S('text', {x: m.l + pw, y: Hh - 1, 'class': 'ax', 'text-anchor': 'end'}, svg).textContent = 'equivalent rotor angle (°)';
+    S('text', {x: m.l + pw, y: Hh - 3, 'class': 'ax', 'text-anchor': 'end'}, svg).textContent = 'equivalent rotor angle (°)';
     S('text', {x: m.l + 4, y: m.t + 12, 'class': 'ax'}, svg).textContent = 'power (pu)';
     var cid = 'eclip' + Math.random().toString(36).slice(2, 7);
     var clip = S('rect', {x: m.l - 2, y: 0, width: pw + 4, height: Hh}, S('clipPath', {id: cid}, S('defs', {}, svg)));
     var g = S('g', {'clip-path': 'url(#' + cid + ')'}, svg);
-    var n = e.d.length, kc = e.kc, i, a = '', b = '';
-    for (i = 0; i <= kc; i++) a += (i ? 'L' : 'M') + X(e.d[i]).toFixed(1) + ' ' + Y(e.pm[i]).toFixed(1);
-    for (i = kc; i >= 0; i--) a += 'L' + X(e.d[i]).toFixed(1) + ' ' + Y(e.acc_lo[i] === null ? e.pm[i] : e.acc_lo[i]).toFixed(1);
+    // Accelerating area: fault start to the point where Pe first reaches Pm after
+    // clearing (kx); decelerating area: from kx on. Crossing points are already
+    // in the data, so the shading meets the curves exactly.
+    var n = e.d.length, kc = e.kc, kx = (e.kx === undefined ? kc : e.kx), i, a = '', b = '';
+    for (i = 0; i <= kx; i++) a += (i ? 'L' : 'M') + X(e.d[i]).toFixed(1) + ' ' + Y(e.pm[i]).toFixed(1);
+    for (i = kx; i >= 0; i--) a += 'L' + X(e.d[i]).toFixed(1) + ' ' + Y(e.acc_lo[i] === null ? e.pm[i] : e.acc_lo[i]).toFixed(1);
     if (a) S('path', {d: a + 'Z', fill: '#eb6834', 'fill-opacity': 0.22}, g);
     if (e.dec > 0.005) {
-      for (i = kc; i < n; i++) b += (i > kc ? 'L' : 'M') + X(e.d[i]).toFixed(1) + ' ' + Y(e.pm[i]).toFixed(1);
-      for (i = n - 1; i >= kc; i--) b += 'L' + X(e.d[i]).toFixed(1) + ' ' + Y(e.dec_hi[i] === null ? e.pm[i] : e.dec_hi[i]).toFixed(1);
+      for (i = kx; i < n; i++) b += (i > kx ? 'L' : 'M') + X(e.d[i]).toFixed(1) + ' ' + Y(e.pm[i]).toFixed(1);
+      for (i = n - 1; i >= kx; i--) b += 'L' + X(e.d[i]).toFixed(1) + ' ' + Y(e.dec_hi[i] === null ? e.pm[i] : e.dec_hi[i]).toFixed(1);
       S('path', {d: b + 'Z', fill: '#2a78d6', 'fill-opacity': 0.22}, g);
     }
     var seg = function (from, to, key) { var s = ''; for (var j = from; j <= to; j++) s += (j > from ? 'L' : 'M') + X(e.d[j]).toFixed(1) + ' ' + Y(e[key][j]).toFixed(1); return s; };
@@ -1059,10 +1079,48 @@ _JS = r"""
     S('path', {d: seg(0, kc, 'pe'), fill: 'none', stroke: '#eb6834', 'stroke-width': 2.2, 'stroke-linejoin': 'round'}, g);
     S('path', {d: seg(kc, n - 1, 'pe'), fill: 'none', stroke: '#2a78d6', 'stroke-width': 2.2, 'stroke-linejoin': 'round'}, g);
     var mk = S('circle', {r: 4.5, cx: 0, cy: 0, fill: '#0b0b0b', opacity: 0}, svg);
+    // Hover: a guide line at the angle under the cursor, markers on Pe and Pm,
+    // and the values (with the areas accumulated so far) in the readout.
+    var eg = S('g', {opacity: 0, 'pointer-events': 'none'}, svg);
+    var gl = S('line', {x1: 0, x2: 0, y1: m.t, y2: m.t + ph, 'class': 'hov'}, eg);
+    var gap = S('line', {x1: 0, x2: 0, y1: 0, y2: 0, stroke: '#52514e', 'stroke-width': 1.5, 'stroke-dasharray': '2 2'}, eg);
+    var mpe = S('circle', {r: 4.5, fill: '#2a78d6', stroke: '#fff', 'stroke-width': 1.5}, eg);
+    var mpm = S('circle', {r: 4, fill: '#fff', stroke: '#0b0b0b', 'stroke-width': 1.5}, eg);
+    var ehit = S('rect', {x: m.l, y: m.t, width: pw, height: ph, fill: 'transparent'}, svg);
+    var ke = e.ke || null, kxv = ke ? ke[kx] : 0;
+    function eHover(ev) {
+      var r = svg.getBoundingClientRect(), px = (ev.touches ? ev.touches[0].clientX : ev.clientX) - r.left;
+      px = px * (w / (r.width || w));
+      var k = 0, best = Infinity;
+      for (var j = 0; j < n; j++) { var dx = Math.abs(X(e.d[j]) - px); if (dx < best - 1e-9) { best = dx; k = j; } }
+      var x = X(e.d[k]), on = k <= kc, col = on ? '#eb6834' : '#2a78d6';
+      gl.setAttribute('x1', x); gl.setAttribute('x2', x);
+      mpe.setAttribute('cx', x); mpe.setAttribute('cy', Y(e.pe[k])); mpe.setAttribute('fill', col);
+      mpm.setAttribute('cx', x); mpm.setAttribute('cy', Y(e.pm[k]));
+      gap.setAttribute('x1', x); gap.setAttribute('x2', x); gap.setAttribute('y1', Y(e.pe[k])); gap.setAttribute('y2', Y(e.pm[k]));
+      eg.setAttribute('opacity', 1);
+      var diff = e.pm[k] - e.pe[k];
+      var h = '<span><b>angle ' + e.d[k].toFixed(1) + ' °</b> · t = ' + e.t[k].toFixed(3) + ' s · ' +
+        (on ? 'fault on' : 'after clearing') + '</span>' +
+        '<span><i style="background:' + col + '"></i>electrical power P<sub>e</sub> <b>' + e.pe[k].toFixed(2) + ' pu</b></span>' +
+        '<span><i style="background:#0b0b0b"></i>mechanical power P<sub>m</sub> <b>' + e.pm[k].toFixed(2) + ' pu</b></span>' +
+        '<span>P<sub>m</sub> − P<sub>e</sub> <b>' + diff.toFixed(2) + ' pu</b> (' +
+        (diff > 0.005 ? 'gaining energy' : diff < -0.005 ? 'giving energy back' : 'balanced') + ')</span>';
+      if (ke) {
+        var accSoFar = ke[Math.min(k, kx)], decSoFar = k > kx ? kxv - ke[k] : 0;
+        h += '<span><i style="background:rgba(235,104,52,.45)"></i>accelerating area so far <b>' + accSoFar.toFixed(2) + '</b> of ' + e.acc.toFixed(2) + ' pu·rad</span>' +
+             (e.dec > 0.005 ? '<span><i style="background:rgba(42,120,214,.45)"></i>decelerating area so far <b>' + Math.max(0, decSoFar).toFixed(2) + '</b> of ' + e.dec.toFixed(2) + ' pu·rad</span>' : '');
+      }
+      ero.innerHTML = h;
+    }
+    function eLeave() { eg.setAttribute('opacity', 0); ero.innerHTML = '<span>Hover or touch the chart to read the curves.</span>'; }
+    ehit.addEventListener('pointermove', eHover);
+    ehit.addEventListener('pointerdown', eHover);
+    ehit.addEventListener('pointerleave', eLeave);
     var tone = e.stable ? 'good' : 'bad';
     H('p', 'eactxt', '<span class="pill ' + tone + '">' + (e.stable ? 'first swing stable' : 'first swing unstable') + '</span> ' +
       esc(e.text) + '<br><span class="muted">Leading group: ' + esc(e.lead.join(', ')) + ' · against: ' + esc(e.others.join(', ')) +
-      '. Orange area: energy the leading machines gain while the fault is on. Blue area: energy given back after clearing. ' +
+      '. Orange area: energy the leading machines gain while the fault is on (and after clearing, until the electrical power climbs back to the mechanical power). Blue area: energy given back once the electrical power is above the mechanical power. ' +
       'The swing stops when the blue area equals the orange one; if it cannot, the machines lose step. ' +
       'IBRs have no rotor, so they are not machines in this view: they act through the network, by removing the inertia and synchronizing power of the machines they replace and by the current they inject during and after the fault, which shapes the electrical power curve. ' +
       'This view covers rotor-angle stability only, from the simulated trajectories (no extrapolation).</span>', wrap);

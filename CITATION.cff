@@ -6,8 +6,8 @@ authors:
   - family-names: Ibrahim
     given-names: Shaibu
     orcid: "https://orcid.org/0009-0009-5942-9702"
-version: 0.4.0
-date-released: "2026-12-12"
+version: 0.5.0
+date-released: "2027-01-02"
 doi: 10.5281/zenodo.23290219
 identifiers:
   - type: doi
@@ -15,7 +15,7 @@ identifiers:
     description: "Software, all versions (Zenodo)"
   - type: doi
     value: 10.5281/zenodo.23290449
-    description: "Datasets: 5,000 sampled and 37,120 exhaustive fault scenarios on the IEEE 39-bus system (Zenodo, all versions)"
+    description: "Datasets: 20,000 sampled and 258,048 exhaustive fault scenarios on the IEEE 39-bus system (Zenodo, all versions)"
 license: GPL-3.0-or-later
 repository-code: "https://github.com/ishaibu/ibr-faultscreen"
 keywords:
@@ -27,9 +27,13 @@ keywords:
   - PRC-029
   - interconnection studies
 abstract: >-
-  IBR-FaultScreen simulates three-phase fault scenarios on power systems with
-  inverter-based resources (solar, wind, battery storage) using ANDES, labels each
-  scenario by failure mode (rotor-angle instability, slow voltage recovery, NERC
-  PRC-029 ride-through exposure, frequency), and trains a screening classifier
-  that ranks new scenarios for detailed study, verifying every risky result by
-  simulation. It is a screening aid and does not replace an interconnection study.
+  IBR-FaultScreen simulates three-phase and single-line-to-ground fault scenarios
+  on power systems with inverter-based resources (solar, wind, battery storage)
+  using ANDES, with faults cleared by restoring the network or by opening a line.
+  Single-line-to-ground faults use the positive-sequence equivalent with assumed
+  negative- and zero-sequence data, and ride-through is checked on the per-phase
+  voltage. Each scenario is labeled by failure mode (rotor-angle instability with
+  a stability margin, slow voltage recovery, NERC PRC-029 ride-through exposure,
+  frequency), and a screening classifier ranks new scenarios for detailed study,
+  verifying every risky result by simulation. It is a screening aid and does not
+  replace an interconnection study.

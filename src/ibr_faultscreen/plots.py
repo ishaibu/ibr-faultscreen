@@ -57,10 +57,13 @@ def eac_payload(result: SimResult) -> dict:
     if not ea.applicable:
         return {"ok": False, "text": ea.text()}
     d, pm, pe = ea.delta_deg, ea.pm, ea.pe
-    on = ea.t <= ea.t_clear + 1e-9
-    acc_lo = np.where(on, np.minimum(pe, pm), np.nan)
-    dec_hi = np.where(~on, np.maximum(pe, pm), np.nan)
-    kc = int(np.flatnonzero(on)[-1]) if on.any() else 0
+    kc, kx = ea.k_clear, ea.k_cross
+    idx = np.arange(len(d))
+    acc_lo = np.where(idx <= kx, np.minimum(pe, pm), np.nan)
+    dec_hi = np.where(idx >= kx, np.maximum(pe, pm), np.nan)
+    # Energy gained so far (pu·rad): integral of (Pm - Pe) d(delta), delta in rad.
+    dr = np.radians(d)
+    ke = np.concatenate([[0.0], np.cumsum(0.5 * ((pm - pe)[1:] + (pm - pe)[:-1]) * np.diff(dr))])
     ys = np.concatenate([pm, pe])
     lo, hi = float(np.nanmin(ys)), float(np.nanmax(ys))
     pad = 0.08 * (hi - lo or 1.0)
@@ -68,7 +71,8 @@ def eac_payload(result: SimResult) -> dict:
             "lead": short_names(ea.leading), "others": short_names(ea.others),
             "acc": round(ea.accelerating, 3), "dec": round(ea.decelerating, 3),
             "t": _round(ea.t, 4), "d": _round(d, 2), "pm": _round(pm, 3), "pe": _round(pe, 3),
-            "acc_lo": _round(acc_lo, 3), "dec_hi": _round(dec_hi, 3), "kc": kc,
+            "acc_lo": _round(acc_lo, 3), "dec_hi": _round(dec_hi, 3), "kc": kc, "kx": kx,
+            "ke": _round(ke, 4), "t_clear": round(ea.t_clear, 4), "t_fault": round(ea.t_fault, 4),
             "ylim": [round(lo - pad, 3), round(hi + pad, 3)],
             "xlim": [round(float(np.nanmin(d)), 2), round(float(np.nanmax(d)), 2)]}
 
@@ -85,14 +89,14 @@ def _plot_eac(ax, result):
             s.set_visible(False)
         return
     d, pm, pe = ea.delta_deg, ea.pm, ea.pe
-    on = ea.t <= ea.t_clear + 1e-9
-    after = ~on
-    if on.any() and after.any():                 # join the curves at the clearing instant
-        after[np.flatnonzero(on)[-1]] = True
-    ax.fill_between(d[on], np.minimum(pe[on], pm[on]), pm[on], color=C_ACC, alpha=0.22, linewidth=0,
+    idx = np.arange(len(d))
+    on = idx <= ea.k_clear
+    after = idx >= ea.k_clear                    # the two curves join at the clearing instant
+    ga, gd = idx <= ea.k_cross, idx >= ea.k_cross
+    ax.fill_between(d[ga], np.minimum(pe[ga], pm[ga]), pm[ga], color=C_ACC, alpha=0.22, linewidth=0,
                     label=f"accelerating area {ea.accelerating:.2f} pu·rad")
     if ea.decelerating > 0.005:
-        ax.fill_between(d[after], pm[after], np.maximum(pe[after], pm[after]), color=C_DEC, alpha=0.22,
+        ax.fill_between(d[gd], pm[gd], np.maximum(pe[gd], pm[gd]), color=C_DEC, alpha=0.22,
                         linewidth=0, label=f"decelerating area {ea.decelerating:.2f} pu·rad")
     ax.plot(d[on], pe[on], color=C_ACC, linewidth=2, label="electrical power, fault on")
     ax.plot(d[after], pe[after], color=C_DEC, linewidth=2, label="electrical power, after clearing")
@@ -152,8 +156,10 @@ def trace_payload(result: SimResult, labels: ScenarioLabels, settings: CriteriaS
         verdict += f" ({labels.resolution})"
     fault = sc.fault
     ftxt = "no fault" if fault is None else (
+        f"{'single-line-to-ground ' if fault.kind == 'slg' else ''}"
         f"fault at bus {fault.bus}, cleared in {fault.clear_time * 1000:.1f} ms "
-        f"({fault.clear_time * 60:.1f} cycles)")
+        f"({fault.clear_time * 60:.1f} cycles)"
+        f"{' by opening ' + str(result.tripped or fault.trip) if fault.trip else ''}")
     out = {
         "id": sc.scenario_id, "verdict": verdict, "risky": bool(labels.risky),
         "flags": [k for k, v in labels.flags.items() if v is True],
@@ -169,7 +175,8 @@ def trace_payload(result: SimResult, labels: ScenarioLabels, settings: CriteriaS
     if diag is not None:
         tr, fault = diag.traj, diag.scenario.fault
         resid = ("" if diag.fault_residual_pu is None
-                 else f", faulted bus at {diag.fault_residual_pu:.2f} pu")
+                 else f", faulted bus at {diag.fault_residual_pu:.2f} pu"
+                 + (" positive-sequence" if fault.kind == "slg" else ""))
         out["banner"] = (f"Bolted run failed. Showing a MILDER fault (x = {fault.x_pu:g} pu{resid}), "
                          "NOT the bolted case.")
     if tr is None:
@@ -196,11 +203,30 @@ def trace_payload(result: SimResult, labels: ScenarioLabels, settings: CriteriaS
     edges = sorted({e for env in settings.envelopes if env.quantity == "voltage"
                     for b in env.bands for e in (b.low, b.high) if 0 < e < 1.5})
     vmax = float(np.nanmax(tr.v)) if tr.v.size else 1.2
-    panels.append({"key": "v", "label": "Voltage (pu)", "unit": "pu", "nd": 3,
+    slg = tr.slg is not None
+    panels.append({"key": "v", "label": "Voltage (pu, positive sequence)" if slg else "Voltage (pu)",
+                   "unit": "pu", "nd": 3,
                    "ylim": [0, max(1.25, vmax * 1.05)], "band": [_round(tr.v.min(axis=1), 4),
                                                                  _round(tr.v.max(axis=1), 4)],
                    "band_name": "all buses (range)", "series": series, "limits": lim,
                    "faint": edges, "shade": shade})
+
+    # 1b. SLG: per-phase voltage at the IBR high-side buses (PRC-029 note 5)
+    if slg and hv_buses:
+        ph = []
+        top = 1.25
+        for k, hv in enumerate(hv_buses):
+            lnmin, lnmax, _llmin, _llmax = tr.phase_extremes(hv)
+            top = max(top, float(np.nanmax(lnmax)) * 1.05)
+            ph.append({"name": f"bus {hv} lowest phase", "color": _ibr_color(k), "w": 2,
+                       "y": _round(lnmin, 4)})
+            ph.append({"name": f"bus {hv} highest phase", "color": _ibr_color(k), "w": 1,
+                       "y": _round(lnmax, 4)})
+        panels.append({"key": "vp", "label": "Per-phase voltage at IBR buses, L-N (pu, rebuilt during the fault)",
+                       "unit": "pu", "nd": 3, "ylim": [0, top], "series": ph, "limits": [],
+                       "faint": edges, "shade": shade,
+                       "note": "Rebuilt from symmetrical components while the fault is on; "
+                               "equal to the positive-sequence voltage at other times."})
 
     # 2. Angle spread
     if tr.delta.shape[1] >= 2:
@@ -279,8 +305,10 @@ def plot_scenario(result: SimResult, labels: ScenarioLabels, settings: CriteriaS
     flags = [k for k, v in labels.flags.items() if v is True]
     fault = sc.fault
     ftxt = "no fault" if fault is None else (
+        f"{'single-line-to-ground ' if fault.kind == 'slg' else ''}"
         f"fault at bus {fault.bus}, cleared in {fault.clear_time * 1000:.1f} ms "
-        f"({fault.clear_time * 60:.1f} cycles)")
+        f"({fault.clear_time * 60:.1f} cycles)"
+        f"{' by opening ' + str(result.tripped or fault.trip) if fault.trip else ''}")
     ibrs = "IBRs: " + (", ".join(f"{c['kind']} on gen {c['gen']} (bus {c['bus']}→{c['hv_bus']})"
                                 for c in result.changes) or "none")
     fig.suptitle(f"{sc.scenario_id}: {verdict}" + (f"  [{', '.join(flags)}]" if flags else ""),
@@ -294,7 +322,8 @@ def plot_scenario(result: SimResult, labels: ScenarioLabels, settings: CriteriaS
         # The bolted run failed; show the milder rerun, clearly marked.
         tr, fault = diag.traj, diag.scenario.fault
         resid = ("" if diag.fault_residual_pu is None
-                 else f", faulted bus at {diag.fault_residual_pu:.2f} pu")
+                 else f", faulted bus at {diag.fault_residual_pu:.2f} pu"
+                 + (" positive-sequence" if fault.kind == "slg" else ""))
         fig.text(0.06, 0.927, f"Bolted run failed. Showing a MILDER fault (x = {fault.x_pu:g} pu"
                  f"{resid}), NOT the bolted case.", fontsize=8.5, color=C_FAULT,
                  fontweight="bold", va="top")
@@ -326,7 +355,13 @@ def plot_scenario(result: SimResult, labels: ScenarioLabels, settings: CriteriaS
     if settings.v_recovery_min_pu is not None:
         _limit(ax, settings.v_recovery_min_pu,
                f"recovery {settings.v_recovery_min_pu:g} pu within {settings.v_recovery_time_s:g} s")
-    _style(ax, "Voltage (pu)")
+    if tr.slg is not None:
+        # SLG: lowest phase-to-neutral voltage at each IBR high-side bus (rebuilt
+        # from symmetrical components while the fault is on)
+        for k, hv in enumerate(hv_buses):
+            ax.plot(t, tr.phase_extremes(hv)[0], color=_ibr_color(k), linewidth=1.2,
+                    linestyle=":", label=f"IBR bus {hv} lowest phase")
+    _style(ax, "Voltage (pu, positive sequence)" if tr.slg is not None else "Voltage (pu)")
     ax.set_ylim(bottom=0)
     _legend(ax)
 

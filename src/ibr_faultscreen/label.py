@@ -35,8 +35,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from .criteria import (CriteriaSettings, CriterionResult, angle_separation, frequency,
-                       ride_through_exposure, voltage_recovery)
+from .criteria import (CriteriaSettings, CriterionResult, angle_separation, continuous_band,
+                       frequency, ride_through_exposure, ride_through_exposure_phases,
+                       voltage_recovery)
 from .simulate import SimResult
 
 LABELS = ("angle_unstable", "voltage_recovery_fail", "ride_through_exposure",
@@ -56,6 +57,21 @@ class ScenarioLabels:
     diagnostic: ScenarioLabels | None = None
     #: Largest ride-through time ratio over all IBRs (None: no IBR or not evaluated).
     rt_ratio: float | None = None
+    #: Angle limit used (degrees), for the angle ratio below.
+    angle_limit_deg: float | None = None
+    #: Largest rotor-angle spread between any two synchronous machines over the run,
+    #: degrees (None: not evaluated). A run stopped on the angle limit reports the
+    #: spread when it stopped. A confirmed failed bolted fault takes the value of
+    #: its milder fault; an unresolved one has None (unknown).
+    angle_max_deg: float | None = None
+
+    @property
+    def angle_ratio(self) -> float | None:
+        """Stability margin: largest rotor-angle spread / angle limit. Above 1 the
+        angle check fails; 0.8 to 1 is a near miss (as for ride-through)."""
+        if self.angle_max_deg is None or not self.angle_limit_deg:
+            return None
+        return float(self.angle_max_deg) / float(self.angle_limit_deg)
 
     @property
     def reasons(self) -> list[str]:
@@ -68,6 +84,9 @@ class ScenarioLabels:
                "resolution": self.resolution or ""}
         row.update({k: ("" if v is None else bool(v)) for k, v in self.flags.items()})
         row["rt_ratio_max"] = format_ratio(self.rt_ratio)
+        row["angle_spread_max_deg"] = ("" if self.angle_max_deg is None
+                                       else round(float(self.angle_max_deg), 2))
+        row["angle_ratio"] = format_ratio(self.angle_ratio)
         row["reasons"] = " | ".join(self.reasons)
         return row
 
@@ -97,7 +116,8 @@ def label(result: SimResult, settings: CriteriaSettings) -> ScenarioLabels:
     if result.status in ("pf_fail", "sim_fail") or result.traj is None:
         flags["sim_fail"] = True
         results.append(CriterionResult("sim_fail", False, detail=result.message or result.status))
-        out = ScenarioLabels(sid, result.status, flags, True, results)
+        out = ScenarioLabels(sid, result.status, flags, True, results,
+                             angle_limit_deg=settings.angle_limit_deg)
         if result.diagnostics:
             _resolve(out, result, settings)
         return out
@@ -141,10 +161,20 @@ def label(result: SimResult, settings: CriteriaSettings) -> ScenarioLabels:
 
     # Ride-through exposure, per IBR and envelope
     rt = []
+    basis = settings.ride_through_voltage
+    per_phase = tr.slg is not None and basis != "positive_sequence"
     for ibr, hv in zip(tr.ibr_ids, tr.ibr_hv_bus):
+        ext = tr.phase_extremes(hv) if per_phase else None
         for env in settings.envelopes:
-            x = tr.bus_v(hv) if env.quantity == "voltage" else tr.bus_f(hv, f_win)
             ign = f_ignore if env.quantity == "frequency" else None
+            if env.quantity == "voltage" and per_phase and continuous_band(env) is not None:
+                lo, hi = (ext[0], ext[1]) if basis == "phase_to_neutral" else (ext[2], ext[3])
+                tag = "L-N" if basis == "phase_to_neutral" else "L-L"
+                rt.append(ride_through_exposure_phases(
+                    tr.t, lo, hi, env, label=f"{ibr} (bus {hv}, per-phase {tag})", ignore=ign,
+                    counting=settings.ride_through_counting))
+                continue
+            x = tr.bus_v(hv) if env.quantity == "voltage" else tr.bus_f(hv, f_win)
             rt.append(ride_through_exposure(tr.t, x, env, label=f"{ibr} (bus {hv})", ignore=ign,
                                             counting=settings.ride_through_counting))
     results += rt
@@ -153,7 +183,8 @@ def label(result: SimResult, settings: CriteriaSettings) -> ScenarioLabels:
 
     risky = any(v is True for v in flags.values())
     return ScenarioLabels(sid, result.status, flags, risky, results,
-                          rt_ratio=max(ratios) if ratios else None)
+                          rt_ratio=max(ratios) if ratios else None, angle_max_deg=ang.value,
+                          angle_limit_deg=settings.angle_limit_deg)
 
 
 def _resolve(out: ScenarioLabels, result: SimResult, settings: CriteriaSettings):
@@ -174,8 +205,9 @@ def _resolve(out: ScenarioLabels, result: SimResult, settings: CriteriaSettings)
         return
     dl = label(diag, settings)
     out.diagnostic = dl
+    seq = " positive-sequence" if diag.scenario.fault.kind == "slg" else ""
     resid = ("" if diag.fault_residual_pu is None
-             else f", faulted bus at {diag.fault_residual_pu:.2f} pu")
+             else f", faulted bus at {diag.fault_residual_pu:.2f} pu{seq}")
     where = f"milder fault x = {diag.scenario.fault.x_pu:g} pu{resid}"
     if dl.risky:
         out.resolution = "confirmed"
@@ -184,6 +216,7 @@ def _resolve(out: ScenarioLabels, result: SimResult, settings: CriteriaSettings)
             if k != "sim_fail":
                 out.flags[k] = v
         out.rt_ratio = dl.rt_ratio
+        out.angle_max_deg = dl.angle_max_deg
         out.results.append(CriterionResult(
             "bolted_fault", False,
             detail=f"bolted run failed; {where} is already RISKY: " + " | ".join(dl.reasons)))

@@ -79,9 +79,9 @@ def write_data_card(dataset_csv, path, plan=None, settings=None, criteria_source
         "",
         "## What it is",
         "",
-        "Simulated three-phase fault scenarios on a power system with inverter-based "
-        "resources (IBRs), each labeled RISKY or OK by failure mode, with pre-fault "
-        "features for screening models. One row per scenario.",
+        "Simulated fault scenarios (three-phase and single-line-to-ground) on a power "
+        "system with inverter-based resources (IBRs), each labeled RISKY or OK by failure "
+        "mode, with pre-fault features for screening models. One row per scenario.",
         "",
         "## How it was made",
         "",
@@ -92,6 +92,12 @@ def write_data_card(dataset_csv, path, plan=None, settings=None, criteria_source
          if scenario_source else
          "- Scenarios: Latin hypercube over load level and clearing time, fault buses spread "
          "evenly, random IBR sets (see the sampling plan below). Same seed, same file."),
+        "- Single-line-to-ground (SLG) faults: simulated in the positive-sequence network as a "
+        "shunt Z2 + Z0 + 3 Zf at the faulted bus, with negative- and zero-sequence networks "
+        "built from the sequence-data assumptions (column `sequence_data`; empty = the "
+        "built-in typical values). Phase voltages at IBR high-side buses are rebuilt from "
+        "symmetrical components while the fault is on; the ride-through tables are applied "
+        "to the per-phase voltage (PRC-029 Attachment 1 note 5).",
         "- Bolted faults (milder-fault check): a bolted fault that cannot be solved is rerun at milder "
         "faults; `resolution` is `confirmed` (milder fault already RISKY) or `unresolved`. A "
         "confirmed scenario takes its failure-mode flags from the milder fault.",
@@ -110,6 +116,7 @@ def write_data_card(dataset_csv, path, plan=None, settings=None, criteria_source
                   f"- Frequency: {settings.f_min_hz}-{settings.f_max_hz} Hz, measured over "
                   f"{settings.freq_window_s:g} s",
                   f"- Ride-through counting: {settings.ride_through_counting}",
+                  f"- Ride-through voltage for SLG faults: {settings.ride_through_voltage}",
                   *[f"- Envelope `{e.name}`: {e.source}" for e in settings.envelopes], ""]
     lines += [
         "## Contents", "",
@@ -119,6 +126,12 @@ def write_data_card(dataset_csv, path, plan=None, settings=None, criteria_source
         f"- Failed bolted faults: {', '.join(f'{k} {v}' for k, v in sorted(res.items())) or 'none'}",
         f"- Scenarios by number of IBRs: "
         f"{', '.join(f'{k}: {v}' for k, v in sorted(nibr.items()))}",
+        f"- Scenarios by fault type: "
+        f"{', '.join(f'{k}: {v}' for k, v in sorted(Counter(r.get('fault_type') or '3ph' for r in rows).items()))}",
+        f"- Faults cleared by opening a branch: "
+        f"{sum(1 for r in rows if (r.get('trip_branch') or '').strip())} of {n}",
+        f"- Load models: "
+        f"{', '.join(f'{k}: {v}' for k, v in sorted(Counter(r.get('load_model') or 'z' for r in rows).items()))}",
         f"- Scenarios used for training (known outcome): {n - sum(1 for r in rows if not _known(r))}; "
         f"unknown outcome (unresolved failures, timeouts, errors): "
         f"{sum(1 for r in rows if not _known(r))}",
@@ -144,23 +157,38 @@ def write_data_card(dataset_csv, path, plan=None, settings=None, criteria_source
     lines += [
         "## Columns", "",
         "- Scenario: `scenario_id`, `case`, `load_scale`, `ibrs` (generator:kind), "
-        "`fault_bus`, `clear_time_s`, `fault_x_pu`, `t_end_s`.",
+        "`fault_bus`, `fault_type` (3ph or slg), `trip_branch` (branch opened at clearing, "
+        "as bus numbers a-b; empty = network restored), `clear_time_s`, `clear_cycles_nearest` "
+        "(nearest of 2, 3, 5, 6, 9, 12, 18, 24, 30 cycles at 60 Hz), `fault_x_pu` (for SLG: "
+        "the fault impedance Zf), `t_end_s`, `sequence_data`, `load_model`.",
         "- Outcome: `status`, `label`, `risky` (1/0), `resolution`, `flag_*` "
         "(1 violated, 0 passed, empty not evaluated), `rt_ratio_max` (largest share of an "
         "allowed ride-through time used; 0.8 to 1 is a near miss, `inf` time where tripping is "
-        "permitted at once), `reasons`, `message`.",
+        "permitted at once), `angle_spread_max_deg` (largest rotor-angle spread between "
+        "machines over the run, degrees; for a run stopped on the angle limit, the spread when "
+        "it stopped), `angle_ratio` (that spread / the angle limit: a stability margin, 0.8 "
+        "to 1 a near miss), `reasons`, `message`.",
         f"- Features (known before the fault): {', '.join(f'`{f}`' for f in FEATURES)}.",
         "- Diagnostics: `fault_residual_pu` (faulted-bus voltage during the fault), "
         "`diagnostic_runs`, `scr_by_ibr`.",
         "",
         "## Known limits", "",
-        "- RMS positive-sequence models: no EMT effects, no unbalanced faults.",
+        "- RMS positive-sequence models: no EMT effects. SLG faults use the positive-sequence "
+        "equivalent; IBRs inject no negative-sequence current (generic WECC models), and "
+        "phase-locked-loop behavior under unbalance is not represented.",
+        "- SLG results depend on the sequence-data assumptions (typical line X0/X1, "
+        "transformer connections, machine X2 = the case's subtransient reactance xd2). The "
+        "bundled IEEE 39-bus xd2 values are small (ANDES warns xl > xd2), which makes "
+        "machine negative-sequence impedance small and SLG faults more severe than a "
+        "larger X2 would.",
         "- Generic IBR models with example parameters, not a specific manufacturer. "
         "Post-fault overvoltage at IBR buses (the main source of ride-through exposure "
         "here) depends strongly on these parameters.",
         "- Unknown outcomes cluster at a few fault buses, also without IBRs: an ANDES "
         "limitation with near-bolted faults, not a grid finding.",
-        "- Faults are bus faults cleared without a topology change.",
+        "- Faults are bus faults. A line-trip scenario represents a fault on that branch next "
+        "to the bus, cleared by opening the branch at both ends at the same instant (no "
+        "reclosing, no breaker failure); other scenarios restore the network at clearing.",
         "- Labels depend on the criteria file; angle, voltage-recovery and frequency limits "
         "may be illustrative (see the criteria file).",
         "- Short-circuit features use machine transient reactance X'd (the bundled IEEE 39-bus "

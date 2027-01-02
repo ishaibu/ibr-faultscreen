@@ -27,9 +27,9 @@ def _quiet():
     andes.config_logger(stream_level=50)
 
 
-def _criteria(path, counting=None):
+def _criteria(path, counting=None, voltage=None):
     """(settings, text naming their source). `counting` overrides the file's
-    ride_through_counting (per_band or nested)."""
+    ride_through_counting (per_band or nested); `voltage` its ride_through_voltage."""
     from dataclasses import replace
 
     from .criteria import default_criteria_path, load_criteria
@@ -37,11 +37,31 @@ def _criteria(path, counting=None):
     settings = load_criteria(p)
     if counting:
         settings = replace(settings, ride_through_counting=counting)
+    if voltage:
+        settings = replace(settings, ride_through_voltage=voltage)
     src = str(path or "built-in PRC-029 file (PRC-029-1 and -2 tables; illustrative non-standard "
                       "angle, voltage-recovery and frequency limits)")
     if settings.ride_through_counting != "per_band":
         src += f"; ride-through counting: {settings.ride_through_counting}"
+    if settings.ride_through_voltage != "phase_to_neutral":
+        src += f"; ride-through voltage for SLG faults: {settings.ride_through_voltage}"
     return settings, src
+
+
+def _crit(a):
+    return _criteria(getattr(a, "criteria", None), getattr(a, "rt_counting", None),
+                     getattr(a, "rt_voltage", None))
+
+
+def _with_sequence(scenarios, path):
+    """Apply --sequence-data to every scenario (checks the file first)."""
+    if not path:
+        return scenarios
+    from dataclasses import replace
+
+    from .sequence import load_sequence_data
+    load_sequence_data(path)                      # fail early on a bad file
+    return [replace(s, sequence_data=str(path)) for s in scenarios]
 
 
 def _open(path, flag):
@@ -123,7 +143,8 @@ def _run_scenarios(scenarios, settings, crit_src, out, plots, open_report, title
     dash = build_dashboard(rows, out / "dashboard.html", title=title, case=case, dyr=dyr,
                            criteria_source=crit_src, figures=top,
                            traces={k: traces[k] for k in top},
-                           counting=settings.ride_through_counting)
+                           counting=settings.ride_through_counting,
+                           rt_voltage=settings.ride_through_voltage)
     print(f"\nResults:   {out / 'results.csv'}\nReport:    {rep}\nDashboard: {dash}")
     _open(rep, open_report)
     _open(dash, open_dashboard)
@@ -133,8 +154,9 @@ def _run_scenarios(scenarios, settings, crit_src, out, plots, open_report, title
 def cmd_simulate(a):
     from .scenario import load_scenarios
     _quiet()
-    settings, src = _criteria(a.criteria, a.rt_counting)
-    scenarios = load_scenarios(a.scenarios)
+    settings, src = _crit(a)
+    scenarios = _with_load_model(_with_sequence(load_scenarios(a.scenarios), a.sequence_data),
+                                 a.load_model)
     case = scenarios[0].case if scenarios else "ieee39"
     return _run_scenarios(scenarios, settings, src, Path(a.out), not a.no_plots, a.open,
                           a.title, case, scenarios[0].dyr if scenarios else None,
@@ -144,15 +166,17 @@ def cmd_simulate(a):
 def cmd_example(a):
     from .scenario import FaultSpec, IBRSpec, Scenario
     _quiet()
-    settings, src = _criteria(None, a.rt_counting)
+    settings, src = _crit(a)
     sc = [Scenario("E1_no_ibr_b16_6c", fault=FaultSpec(16, clear_time=0.1)),
           Scenario("E2_ibr2_b16_6c", ibrs=(IBRSpec(2),), fault=FaultSpec(16, clear_time=0.1)),
           Scenario("E3_ibr2_b6_9c", ibrs=(IBRSpec(2),), fault=FaultSpec(6, clear_time=0.15)),
           Scenario("E4_ibr269_b16_5c", ibrs=(IBRSpec(2), IBRSpec(6), IBRSpec(9)),
                    fault=FaultSpec(16, clear_time=0.0833)),
           Scenario("E5_ibr269_b26_6c", ibrs=(IBRSpec(2), IBRSpec(6), IBRSpec(9)),
-                   fault=FaultSpec(26, clear_time=0.1))]
-    print("Running 5 example scenarios on the IEEE 39-bus case (about a minute)...")
+                   fault=FaultSpec(26, clear_time=0.1)),
+          Scenario("E6_ibr269_b16_6c_slg", ibrs=(IBRSpec(2), IBRSpec(6), IBRSpec(9)),
+                   fault=FaultSpec(16, clear_time=0.1, kind="slg"))]
+    print("Running 6 example scenarios on the IEEE 39-bus case (about two minutes)...")
     return _run_scenarios(sc, settings, src, Path(a.out), True, not a.no_open,
                           "IBR-FaultScreen example (IEEE 39-bus)", "ieee39", None,
                           open_dashboard=a.dashboard and not a.no_open)
@@ -162,11 +186,13 @@ def cmd_cct(a):
     from .cct import critical_clearing_time
     from .scenario import FaultSpec, Scenario
     _quiet()
-    settings, _ = _criteria(a.criteria, a.rt_counting)
+    settings, _ = _crit(a)
     out = []
     for bus in a.bus:
         sc = Scenario(f"cct_b{bus}", case=a.case, dyr=a.dyr, load_scale=a.load,
-                      ibrs=_ibr_specs(a.ibr), fault=FaultSpec(int(bus), x_pu=a.x))
+                      ibrs=_ibr_specs(a.ibr),
+                      fault=FaultSpec(int(bus), x_pu=a.x, kind=a.fault_type, trip=a.trip))
+        sc = _with_load_model(_with_sequence([sc], a.sequence_data), a.load_model)[0]
         r = critical_clearing_time(sc, t_min_s=a.t_min, t_max_s=a.t_max,
                                    angle_limit_deg=settings.angle_limit_deg)
         out.append({"fault_bus": bus, **r.summary(), "text": r.text()})
@@ -206,10 +232,11 @@ def _cct_equal_area(sc, r, a, bus, settings):
 
 def cmd_dataset(a):
     from .dataset import SamplingPlan, run_dataset, sample_scenarios
-    settings, src = _criteria(a.criteria, a.rt_counting)
+    settings, src = _crit(a)
     kw = {"n": a.n, "seed": a.seed, "case": a.case, "max_ibrs": a.max_ibrs,
           "ibr_profile": a.ibr_profile,
-          "clear_range_s": (a.clear_min, a.clear_max), "load_range": (a.load_min, a.load_max)}
+          "clear_range_s": (a.clear_min, a.clear_max), "load_range": (a.load_min, a.load_max),
+          "slg_share": a.slg_share, "trip_share": a.trip_share}
     if a.fault_buses:
         kw["fault_buses"] = tuple(int(b) for b in a.fault_buses)
     if a.ibr_gens:
@@ -223,6 +250,7 @@ def cmd_dataset(a):
     if a.dyr:
         from dataclasses import replace
         scenarios = [replace(s, dyr=a.dyr) for s in scenarios]
+    scenarios = _with_load_model(_with_sequence(scenarios, a.sequence_data), a.load_model)
     make_output_dir(a.out)
     origin = f"from {Path(a.scenarios).name}" if a.scenarios else f"seed {a.seed}"
     print(f"{len(scenarios)} scenarios ({origin}), {a.workers or 'auto'} workers -> {a.out}")
@@ -237,8 +265,9 @@ def cmd_dataset(a):
 
 def cmd_train(a):
     from .dataset import file_sha256
-    from .model import (SOLVER_HARD_RATE, evaluate_models, load_table, load_unknown, model_check,
-                        save_report_json, solver_failure_rates, train_final, write_model_card)
+    from .model import (MODEL_NAMES, SOLVER_HARD_RATE, evaluate_models, load_table, load_unknown,
+                        model_check, save_report_json, solver_failure_rates, train_final,
+                        write_model_card)
     df = load_table(a.dataset, include_unknown=a.include_unknown)
     if df.attrs.get("n_unknown") and not a.include_unknown:
         print(f"Left out {df.attrs['n_unknown']} scenarios with unknown outcome "
@@ -247,7 +276,10 @@ def cmd_train(a):
     print(f"{len(df)} scenarios ({int(df['risky'].sum())} RISKY), "
           f"{df['fault_bus'].nunique()} fault buses. Evaluating (grouped by fault bus)...")
     unknown = None if a.include_unknown else load_unknown(a.dataset)
-    rep = evaluate_models(df, recall_target=a.recall, unknown=unknown)
+    if a.compare:
+        _compare(df, a, unknown, out)
+    models = tuple(dict.fromkeys(MODEL_NAMES + (a.model,)))
+    rep = evaluate_models(df, recall_target=a.recall, unknown=unknown, models=models)
     for name, m in rep["models"].items():
         print(f"  {name:9s} recall {m['recall']:.2f}  precision {m['precision']:.2f}  "
               f"AUC {m['auc']:.3f}  AP {m['ap']:.3f}  flagged {m['flagged_share'] * 100:.0f}%")
@@ -276,6 +308,34 @@ def cmd_train(a):
     return 0
 
 
+def _compare(df, a, unknown, out):
+    """train --compare: every model, repeated with the fault buses re-assigned
+    to folds at random; writes comparison.json and comparison.md."""
+    from .model import compare_models, save_report_json
+    print(f"Comparing all models ({a.repeats} repeats; this takes a while)...")
+    cmp = compare_models(df, recall_target=a.recall, repeats=a.repeats, unknown=unknown)
+    lines = ["# Model comparison", "",
+             f"{cmp['n']} scenarios ({cmp['n_risky']} RISKY). {cmp['split']}; "
+             f"{cmp['repeats']} repeats. Mean ± standard deviation across repeats. "
+             f"Study effort = share simulated at the 0.95 recall target (lower is better).", "",
+             "| Model | AUC | AP | Brier | Recall | Study effort |", "|---|---|---|---|---|---|"]
+    for name, m in cmp["summary"].items():
+        f = lambda k, d=3: f"{m[k]['mean']:.{d}f} ± {m[k]['std']:.{d}f}"
+        lines.append(f"| {name} | {f('auc')} | {f('ap')} | {f('brier')} | {f('recall', 2)} | "
+                     f"{f('effort_95', 2)} |")
+        print(f"  {name:9s} AUC {f('auc')}  AP {f('ap')}  effort {f('effort_95', 2)}")
+    lines += ["", "Decision rule: a candidate replaces gbm only if its mean AUC, AP and study "
+              "effort all beat gbm by more than the larger standard deviation.", ""]
+    for name, d in cmp["decision"].items():
+        lines.append(f"- {name}: " + ", ".join(f"{k} {'yes' if v else 'no'}"
+                                               for k, v in d["beats_gbm"].items())
+                     + (" -> replaces gbm" if d["replace_gbm"] else ""))
+    lines += ["", f"Default chosen by the rule: **{cmp['default']}**.", ""]
+    (out / "comparison.md").write_text("\n".join(lines), encoding="utf-8")
+    save_report_json({k: v for k, v in cmp.items() if k != "runs"}, out / "comparison.json")
+    print(f"Default chosen by the rule: {cmp['default']}. Saved {out / 'comparison.md'}")
+
+
 def cmd_screen(a):
     from .dashboard import build_dashboard
     from .dataset import SamplingPlan, sample_scenarios
@@ -285,14 +345,17 @@ def cmd_screen(a):
     from .scenario import load_scenarios
     from .screen import all_risky_verified, screen
     _quiet()
-    settings, src = _criteria(a.criteria, a.rt_counting)
+    settings, src = _crit(a)
     bundle = load_bundle(a.model)
     if a.scenarios:
         cands = load_scenarios(a.scenarios)
     else:
         from dataclasses import replace
         cands = [replace(s, scenario_id="C" + s.scenario_id[1:])      # C = candidate
-                 for s in sample_scenarios(SamplingPlan(n=a.n, seed=a.seed, case=a.case))]
+                 for s in sample_scenarios(SamplingPlan(n=a.n, seed=a.seed, case=a.case,
+                                                        slg_share=a.slg_share,
+                                                        trip_share=a.trip_share))]
+    cands = _with_sequence(cands, a.sequence_data)
     print(f"Screening {len(cands)} scenarios with model '{bundle.name}' "
           f"(threshold {bundle.threshold:.4g})...")
     rows = screen(cands, bundle, settings, borderline=a.borderline, max_verify=a.max_verify,
@@ -320,7 +383,8 @@ def cmd_screen(a):
                            criteria_source=src, figures=figs, traces=traces,
                            model_card_md=card.read_text(encoding="utf-8") if card.exists() else None,
                            model_eval=_read_json(Path(a.model).with_name("evaluation.json")),
-                           counting=settings.ride_through_counting)
+                           counting=settings.ride_through_counting,
+                           rt_voltage=settings.ride_through_voltage)
     print(f"Every RISKY verdict verified by simulation: "
           f"{'PASS' if all_risky_verified(rows) else 'FAIL'}")
     print(f"Results:   {out / 'screen.csv'}\nReport:    {rep}\nDashboard: {dash}")
@@ -409,6 +473,35 @@ def _counting_arg(s):
                    help="how ride-through time is counted across voltage bands (PRC-029 "
                         "Attachment 1 note 7): per_band (default) or nested (more conservative); "
                         "overrides the criteria file")
+    s.add_argument("--rt-voltage", choices=("phase_to_neutral", "phase_to_phase",
+                                            "positive_sequence"),
+                   help="voltage used for the ride-through tables during single-line-to-ground "
+                        "faults (PRC-029 Attachment 1 note 5: max/min of phase-to-neutral or "
+                        "phase-to-phase voltage); default phase_to_neutral; overrides the "
+                        "criteria file")
+
+
+def _load_model_arg(s):
+    s.add_argument("--load-model",
+                   help="load behavior in the simulation: z (constant impedance, default), i "
+                        "(constant current), ip_zq (constant-current P, constant-impedance Q), "
+                        "or zip:PZ,PI,PP/QZ,QI,QP; overrides the scenario file")
+
+
+def _with_load_model(scenarios, model):
+    if not model:
+        return scenarios
+    from dataclasses import replace
+
+    from .scenario import load_model_shares
+    load_model_shares(model)
+    return [replace(s, load_model=model.strip().lower()) for s in scenarios]
+
+
+def _sequence_arg(s):
+    s.add_argument("--sequence-data",
+                   help="sequence-data .yaml for single-line-to-ground faults (default: the "
+                        "built-in typical values; see data/sequence_data.yaml)")
 
 
 # ------------------------------------------------------------------ parser
@@ -443,6 +536,8 @@ def build_parser():
     s.add_argument("--open-dashboard", action="store_true",
                    help="open the dashboard when done (always written as dashboard.html)")
     _counting_arg(s)
+    _sequence_arg(s)
+    _load_model_arg(s)
     s.set_defaults(func=cmd_simulate)
 
     s = sub.add_parser("cct", help="critical clearing time at one or more buses")
@@ -451,7 +546,12 @@ def build_parser():
     s.add_argument("--dyr")
     s.add_argument("--ibr", nargs="*", help="generators to replace with IBRs")
     s.add_argument("--load", type=float, default=1.0)
-    s.add_argument("--x", type=float, default=1e-4, help="fault reactance, pu (default bolted)")
+    s.add_argument("--fault-type", choices=("3ph", "slg"), default="3ph",
+                   help="three-phase (default) or single-line-to-ground fault")
+    s.add_argument("--x", type=float, default=None,
+                   help="fault reactance, pu (default bolted: 1e-4 for 3ph, 0 for slg)")
+    s.add_argument("--trip", help="branch opened when the fault is cleared, as 'a-b' (bus numbers); "
+                                  "it must connect to the faulted bus (use with one --bus)")
     s.add_argument("--t-min", type=float, default=0.02)
     s.add_argument("--t-max", type=float, default=0.5)
     s.add_argument("--criteria")
@@ -459,6 +559,8 @@ def build_parser():
     s.add_argument("--out", help="save results to this .csv (and an equal-area figure per bus)")
     s.add_argument("--no-equal-area", action="store_true",
                    help="skip the equal-area view just below and above the CCT")
+    _sequence_arg(s)
+    _load_model_arg(s)
     s.set_defaults(func=cmd_cct)
 
     s = sub.add_parser("dataset", help="generate a labeled dataset (resumable)")
@@ -472,21 +574,37 @@ def build_parser():
     s.add_argument("--ibr-profile", help="IBR parameter profile (see data/ibr_profiles.yaml)")
     s.add_argument("--ibr-gens", nargs="*", help="generators that may become IBRs")
     s.add_argument("--fault-buses", nargs="*")
-    s.add_argument("--clear-min", type=float, default=0.05)
-    s.add_argument("--clear-max", type=float, default=0.30)
-    s.add_argument("--load-min", type=float, default=0.9)
+    s.add_argument("--clear-min", type=float, default=round(2 / 60, 6),
+                   help="shortest clearing time, s (default 0.033333 = 2 cycles at 60 Hz)")
+    s.add_argument("--clear-max", type=float, default=0.5,
+                   help="longest clearing time, s (default 0.5 = 30 cycles)")
+    s.add_argument("--load-min", type=float, default=0.7)
     s.add_argument("--load-max", type=float, default=1.1)
+    s.add_argument("--slg-share", type=float, default=0.5,
+                   help="share of single-line-to-ground faults, 0 to 1 (default 0.5; "
+                        "the rest are three-phase)")
+    s.add_argument("--trip-share", type=float, default=round(2 / 3, 6),
+                   help="share of faults cleared by opening a branch at the faulted bus, 0 to 1 "
+                        "(default 0.667; the rest are cleared without a topology change)")
     s.add_argument("--workers", type=int, help="parallel processes (default: CPUs - 1)")
     s.add_argument("--timeout", type=float, default=300, help="seconds per scenario")
     s.add_argument("--criteria")
     _counting_arg(s)
+    _sequence_arg(s)
+    _load_model_arg(s)
     s.add_argument("--out", default="dataset_output")
     s.set_defaults(func=cmd_dataset)
 
     s = sub.add_parser("train", help="evaluate models and train the screening model")
     s.add_argument("dataset")
-    s.add_argument("--model", default="gbm", choices=("gbm", "logistic", "rule"))
-    s.add_argument("--recall", type=float, default=0.95, help="recall target on RISKY")
+    s.add_argument("--model", default="gbm",
+                   choices=("gbm", "logistic", "rule", "gbm_mono", "gbm_cal", "rf", "per_mode",
+                            "margin"))
+    s.add_argument("--compare", action="store_true",
+                   help="also compare every model over repeated runs (writes comparison.md)")
+    s.add_argument("--repeats", type=int, default=5, help="repeats for --compare")
+    s.add_argument("--recall", type=float, default=0.99,
+                   help="recall target on RISKY (default 0.99; 0.95 simulates less but misses more)")
     s.add_argument("--include-unknown", action="store_true",
                    help="also train on unresolved failures (labeled RISKY)")
     s.add_argument("--out", default="model_output")
@@ -498,13 +616,20 @@ def build_parser():
     s.add_argument("--n", type=int, default=100)
     s.add_argument("--seed", type=int, default=99)
     s.add_argument("--case", default="ieee39")
-    s.add_argument("--borderline", type=float, default=0.15)
+    s.add_argument("--borderline", type=float, default=0.0,
+                   help="also simulate predicted-OK scenarios whose P(RISKY) is within this "
+                        "distance of the threshold (default 0: the recall target sets the margin)")
     s.add_argument("--max-verify", type=int, help="simulation budget")
     s.add_argument("--solver-hard-rate", type=float,
                    help="always simulate fault buses with at least this share of unknown "
                         "outcomes in the training dataset (default: the model's value, 0.2)")
     s.add_argument("--criteria")
     _counting_arg(s)
+    s.add_argument("--slg-share", type=float, default=0.5,
+                   help="share of single-line-to-ground faults among sampled scenarios")
+    s.add_argument("--trip-share", type=float, default=round(2 / 3, 6),
+                   help="share of sampled faults cleared by opening a branch")
+    _sequence_arg(s)
     s.add_argument("--out", default="screen_output")
     s.add_argument("--open", action="store_true", help="open the report when done")
     s.add_argument("--open-dashboard", action="store_true",
@@ -547,6 +672,11 @@ def main(argv=None):
     except FileNotFoundError as e:
         # A mistyped path is the most common error: say so plainly, no traceback.
         print(f"error: file not found: {e.filename}", file=sys.stderr)
+        return 2
+    except ValueError as e:
+        # Bad input values (a tripped branch not at the faulted bus, an unknown
+        # option value, ...): the message says what to fix.
+        print(f"error: {e}", file=sys.stderr)
         return 2
 
 
