@@ -82,7 +82,7 @@ Abbreviations and terms used in IBR-FaultScreen, its reports and its documents.
 | GBM | Gradient boosting machine | Many small decision trees added one after another; the main model (`gbm`) |
 | Logistic regression | — | A simple straight-line probability model; a baseline |
 | Rule baseline | — | "RISKY if clearing time is long or SCR is low"; the bar the learned model must beat |
-| Recall | — | Share of truly RISKY scenarios the screen catches (the tool aims for 0.95) |
+| Recall | — | Share of truly RISKY scenarios the screen sends to simulation (the default target is 0.99; `--recall` changes it) |
 | Precision | — | Share of flagged scenarios that are truly RISKY |
 | AUC | Area under the ROC curve (ROC = receiver operating characteristic) | Chance that a random RISKY scenario is ranked above a random OK one: 0.5 = guessing, 1.0 = perfect |
 | AP | Average precision | Summary of precision across all recall levels; guessing scores the share of RISKY scenarios |

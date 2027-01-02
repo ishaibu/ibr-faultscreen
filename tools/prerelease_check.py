@@ -60,9 +60,12 @@ for f in ("LICENSE", "README.md", ".github/workflows/release.yml",
 tracked = [t for t in git("ls-files").splitlines() if t]
 if not tracked:
     problems.append("git ls-files returned nothing (is this the project folder?)")
-# the published demo page and README images may be larger (web assets)
+# the published demo pages and README images may be larger (web assets; the demo
+# report embeds the whole dataset as its "Download CSV" link)
 def size_limit(path):
-    return 6_000_000 if path.startswith(("docs/demo/", "docs/images/")) else 1_000_000
+    if path.startswith("docs/demo/"):
+        return 10_000_000
+    return 6_000_000 if path.startswith("docs/images/") else 1_000_000
 
 
 big = [(t, (ROOT / t).stat().st_size) for t in tracked

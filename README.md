@@ -22,25 +22,26 @@ by simulation. An equal-area view shows why the synchronous machines stay in ste
   <a href="https://ishaibu.github.io/ibr-faultscreen/demo/"><img src="https://raw.githubusercontent.com/ishaibu/ibr-faultscreen/main/docs/images/network-map.gif" width="760"
   alt="Network map of the IEEE 39-bus system: buses shade from light to dark orange as more synchronous machines are replaced by IBRs and more fault scenarios become RISKY"></a>
 </p>
-<p align="center"><em>5,000 simulated faults on the IEEE 39-bus system: press Play and the share of
-RISKY faults grows from 16% with no IBRs to 52% with four. <a href="https://ishaibu.github.io/ibr-faultscreen/demo/">Open the interactive demo</a>.</em></p>
+<p align="center"><em>20,000 simulated faults on the IEEE 39-bus system: press Play and the share of
+RISKY faults grows from 18% with no IBRs to 58% with four. <a href="https://ishaibu.github.io/ibr-faultscreen/demo/">Open the interactive demo</a>.</em></p>
 
 > **Screening only.** It prioritizes detailed studies; it does not replace an
 > interconnection study. RMS positive-sequence simulation (ANDES), generic WECC IBR models;
 > single-line-to-ground faults through the positive-sequence equivalent with assumed sequence
 > data.
 
-Version 0.4.0. Author: Shaibu Ibrahim, P.E. License: GPL-3.0-or-later.
+Version 0.5.0. Author: Shaibu Ibrahim, P.E. License: GPL-3.0-or-later.
 
 ## Try it
 
 - **[Build your own grid](https://ishaibu.github.io/ibr-faultscreen/demo/#explore)**, in your browser, nothing to install: pick which
-  generators become IBRs, where the fault is and how fast it clears, and see the result at
-  once. All 37,120 combinations were simulated in advance. Every case has its own link to share,
-  for example [IBRs on generators 8 and 9, fault at bus 16, 6 cycles](https://ishaibu.github.io/ibr-faultscreen/demo/#explore=g89-b16-c6).
+  generators become IBRs, the fault type (three-phase or single-line-to-ground), where the fault
+  is, how fast it clears and whether clearing opens a line, and see the result at once. All
+  258,048 combinations were simulated in advance. Every case has its own link to share, for
+  example [IBRs on generators 8 and 9, SLG fault at bus 16, 6 cycles, line opened](https://ishaibu.github.io/ibr-faultscreen/demo/#explore=g89-b16-c6-slg-trip).
 - **[Quiz: guess first](https://ishaibu.github.io/ibr-faultscreen/demo/#quiz)**: RISKY or OK? Ten real cases, scored against you and
   the screening model.
-- **[Interactive dashboard](https://ishaibu.github.io/ibr-faultscreen/demo/)**: the 5,000-scenario dataset with filters, a zoomable
+- **[Interactive dashboard](https://ishaibu.github.io/ibr-faultscreen/demo/)**: the 20,000-scenario dataset with filters (fault type, load, line trip), a zoomable
   network map, failure modes, ride-through exposure by band and bus, the machine-learning (ML)
   screening model, trajectories you can replay, and the equal-area view. Works on a phone. The
   [printable report](https://ishaibu.github.io/ibr-faultscreen/demo/report/) has the same results as one document.
@@ -49,7 +50,7 @@ Version 0.4.0. Author: Shaibu Ibrahim, P.E. License: GPL-3.0-or-later.
   two-scenario comparison, a clearing-time sweep and a critical clearing time. Needs a Google
   account.
 - **On your computer:** `pip install ibr-faultscreen`, then `ibr-faultscreen example`. It runs
-  five scenarios in about a minute and opens the same kind of report (and writes a dashboard).
+  six scenarios (one of them an SLG fault) in about a minute and opens the same kind of report (and writes a dashboard).
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/ishaibu/ibr-faultscreen/main/docs/images/trajectories.gif" width="760"
@@ -63,7 +64,8 @@ rotor-angle instability, and a bolted fault the solver could not settle (shown h
   alt="Build your own grid: turning generators 2, 6, 8 and 9 into IBRs and lengthening the clearing time to 12 cycles turns more fault buses on the map from OK (green) to RISKY (orange)"></a>
 </p>
 <p align="center"><em>Build your own grid: every fault bus is colored by its simulated result for the
-IBRs and clearing time you pick; tap a bus for the reason and the screening model's view.</em></p>
+IBRs, fault type, clearing time and line trip you pick; tap a bus for the reason, the
+critical clearing time range and the screening model's view.</em></p>
 
 ### Equal-area view
 
@@ -108,12 +110,21 @@ card and model card are in the [demo](https://ishaibu.github.io/ibr-faultscreen/
 |---|---|---|
 | 90% | 45% | 68% |
 | 95% | 53% | 78% |
-| 99% | 68% | 92% |
+| **99% (default)** | **68%** | 92% |
 
-No fault bus met the solver-hard rule in this dataset, so `screen` relies on the model alone:
-at the 95% target it caught 96% of RISKY scenarios while simulating 53%, and it would have sent
-87% of the 624 unknown-outcome scenarios to simulation. These numbers are for one test system
-with generic models: retrain on your own network before relying on them.
+**Why the default recall target is 99%.** Recall is the share of truly RISKY scenarios the
+screen sends to simulation; anything it skips is never simulated. The threshold is set on the
+training data, so recall on a different mix of scenarios can be lower. On the exhaustive
+explorer grid (258,048 runs at base load; each fault bus scored by a model that never saw it),
+the 95% target caught only 89.7% of RISKY cases (59,568 of 66,372) and 78% of the
+unknown-outcome cases, simulating 40%. The 99% target caught 98.1% (65,096 of 66,372) and 96%
+of the unknown-outcome cases, simulating 62%. A missed RISKY case is never studied, while a false
+alarm costs one simulation, so 0.99 is the default; `--recall 0.95` simulates less.
+
+No fault bus met the solver-hard rule in this dataset, so `screen` relies on the model alone.
+On the training dataset, at the 99% target it would have sent 97% of the 624 unknown-outcome
+scenarios to simulation. These numbers are for one test system with generic models: retrain on
+your own network before relying on them.
 
 ## How it works
 
@@ -127,7 +138,7 @@ flowchart LR
     E --> F
     F --> G[Classifier<br/>evaluated on unseen fault locations]
     G --> H[Screen new scenarios]
-    H --> I[Re-simulate predicted RISKY<br/>and borderline]
+    H --> I[Re-simulate predicted RISKY]
     I --> J[HTML report<br/>and dashboard]
 ```
 
@@ -155,8 +166,8 @@ pip install -e ".[dev]"
 ibr-faultscreen example
 ```
 
-Runs five scenarios on the IEEE 39-bus case (about a minute; the very first run takes
-longer while ANDES prepares its models) and opens an HTML report. Results go to
+Runs six scenarios on the IEEE 39-bus case, five three-phase faults and one SLG fault (about a
+minute; the very first run takes longer while ANDES prepares its models) and opens an HTML report. Results go to
 `example_output/`, with `dashboard.html` next to the report (`ibr-faultscreen example
 --dashboard` opens both). Every output folder ignores itself in Git.
 
@@ -328,13 +339,13 @@ IEEE 39-bus case is enough. See `CONTRIBUTING.md`.
 
 If you use IBR-FaultScreen, please cite the software, and the dataset if you use it:
 
-> Ibrahim, S. (2026). *IBR-FaultScreen: fault-scenario screening for grids with
-> inverter-based resources* (Version 0.4.0) [Computer software]. Zenodo.
+> Ibrahim, S. (2027). *IBR-FaultScreen: fault-scenario screening for grids with
+> inverter-based resources* (Version 0.5.0) [Computer software]. Zenodo.
 > https://doi.org/10.5281/zenodo.23290219
 
-> Ibrahim, S. (2026). *IBR-FaultScreen fault-screening datasets: 5,000 sampled and 37,120
+> Ibrahim, S. (2027). *IBR-FaultScreen fault-screening datasets: 20,000 sampled and 258,048
 > exhaustive fault scenarios on the IEEE 39-bus system with inverter-based resources*
-> (Version 2.0) [Data set]. Zenodo. https://doi.org/10.5281/zenodo.23290449
+> (Version 3.0) [Data set]. Zenodo. https://doi.org/10.5281/zenodo.23290449
 
 These DOIs always point to the latest version; each version also has its own DOI on its
 Zenodo page. GitHub's "Cite this repository" button (from `CITATION.cff`) gives APA and

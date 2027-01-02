@@ -283,7 +283,7 @@ JS = r"""
     else if (r.d === 1) h += '<code>screen</code> would send it to simulation.';
     else h += '<code>screen</code> would report it as "predicted OK" without simulating.';
     var risky = r.v === 'R' || r.v === 'C', unk = r.v === 'U' || r.v === 'T';
-    if (risky && r.d === 0) h += ' <b style="color:#b8401c">Missed:</b> the simulation says RISKY. The screen aims to catch 95% of RISKY cases, which is why predictions are always labeled as predictions.';
+    if (risky && r.d === 0) h += ' <b style="color:#b8401c">Missed:</b> the simulation says RISKY. The screen aims to catch 99% of RISKY cases (it caught 98% on this explorer), which is why predictions are always labeled as predictions.';
     else if (risky) h += ' <b style="color:#1b7a46">Caught.</b>';
     else if (unk && r.d === 0) h += ' <b style="color:#b8401c">Not simulated,</b> although the outcome is unknown.';
     else if (r.v === 'O' && r.d === 1) h += ' A false alarm: it costs one simulation, which then shows OK.';
@@ -430,7 +430,7 @@ JS = r"""
       TONE[r.v] + '">' + NAME[r.v] + '</span><p>' + esc(r.text) + '</p><p class="xp-sub">Screening model: score ' +
       (r.s === null ? 'n/a vs. threshold ' + r.thr.toFixed(3) : pair(r)[0] + ' vs. threshold ' + pair(r)[1]) + ', so it would have said <b>' +
       (modelRisky ? 'RISKY' : 'OK') + '</b> (' + (modelRight ? 'right' : 'wrong') + ').' +
-      (modelRisky && !truth ? ' Its threshold is set low on purpose, to catch 95% of RISKY cases, so it leans toward RISKY: a false alarm only costs one simulation.' : '') +
+      (modelRisky && !truth ? ' Its threshold is set low on purpose, to catch 99% of RISKY cases, so it leans toward RISKY: a false alarm only costs one simulation.' : '') +
       '</p></div>';
     if (q.n >= 10) {
       h += '<p class="qq"><b>Round over: you ' + q.you + ' of 10, the screening model ' + q.model + ' of 10.</b> ' +

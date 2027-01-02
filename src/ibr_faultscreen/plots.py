@@ -57,10 +57,13 @@ def eac_payload(result: SimResult) -> dict:
     if not ea.applicable:
         return {"ok": False, "text": ea.text()}
     d, pm, pe = ea.delta_deg, ea.pm, ea.pe
-    on = ea.t <= ea.t_clear + 1e-9
-    acc_lo = np.where(on, np.minimum(pe, pm), np.nan)
-    dec_hi = np.where(~on, np.maximum(pe, pm), np.nan)
-    kc = int(np.flatnonzero(on)[-1]) if on.any() else 0
+    kc, kx = ea.k_clear, ea.k_cross
+    idx = np.arange(len(d))
+    acc_lo = np.where(idx <= kx, np.minimum(pe, pm), np.nan)
+    dec_hi = np.where(idx >= kx, np.maximum(pe, pm), np.nan)
+    # Energy gained so far (pu·rad): integral of (Pm - Pe) d(delta), delta in rad.
+    dr = np.radians(d)
+    ke = np.concatenate([[0.0], np.cumsum(0.5 * ((pm - pe)[1:] + (pm - pe)[:-1]) * np.diff(dr))])
     ys = np.concatenate([pm, pe])
     lo, hi = float(np.nanmin(ys)), float(np.nanmax(ys))
     pad = 0.08 * (hi - lo or 1.0)
@@ -68,7 +71,8 @@ def eac_payload(result: SimResult) -> dict:
             "lead": short_names(ea.leading), "others": short_names(ea.others),
             "acc": round(ea.accelerating, 3), "dec": round(ea.decelerating, 3),
             "t": _round(ea.t, 4), "d": _round(d, 2), "pm": _round(pm, 3), "pe": _round(pe, 3),
-            "acc_lo": _round(acc_lo, 3), "dec_hi": _round(dec_hi, 3), "kc": kc,
+            "acc_lo": _round(acc_lo, 3), "dec_hi": _round(dec_hi, 3), "kc": kc, "kx": kx,
+            "ke": _round(ke, 4), "t_clear": round(ea.t_clear, 4), "t_fault": round(ea.t_fault, 4),
             "ylim": [round(lo - pad, 3), round(hi + pad, 3)],
             "xlim": [round(float(np.nanmin(d)), 2), round(float(np.nanmax(d)), 2)]}
 
@@ -85,14 +89,14 @@ def _plot_eac(ax, result):
             s.set_visible(False)
         return
     d, pm, pe = ea.delta_deg, ea.pm, ea.pe
-    on = ea.t <= ea.t_clear + 1e-9
-    after = ~on
-    if on.any() and after.any():                 # join the curves at the clearing instant
-        after[np.flatnonzero(on)[-1]] = True
-    ax.fill_between(d[on], np.minimum(pe[on], pm[on]), pm[on], color=C_ACC, alpha=0.22, linewidth=0,
+    idx = np.arange(len(d))
+    on = idx <= ea.k_clear
+    after = idx >= ea.k_clear                    # the two curves join at the clearing instant
+    ga, gd = idx <= ea.k_cross, idx >= ea.k_cross
+    ax.fill_between(d[ga], np.minimum(pe[ga], pm[ga]), pm[ga], color=C_ACC, alpha=0.22, linewidth=0,
                     label=f"accelerating area {ea.accelerating:.2f} pu·rad")
     if ea.decelerating > 0.005:
-        ax.fill_between(d[after], pm[after], np.maximum(pe[after], pm[after]), color=C_DEC, alpha=0.22,
+        ax.fill_between(d[gd], pm[gd], np.maximum(pe[gd], pm[gd]), color=C_DEC, alpha=0.22,
                         linewidth=0, label=f"decelerating area {ea.decelerating:.2f} pu·rad")
     ax.plot(d[on], pe[on], color=C_ACC, linewidth=2, label="electrical power, fault on")
     ax.plot(d[after], pe[after], color=C_DEC, linewidth=2, label="electrical power, after clearing")

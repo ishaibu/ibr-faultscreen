@@ -4,7 +4,7 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
-Work in progress for 0.5.0 (not released yet).
+## [0.5.0] - 2027-01-02
 
 ### Added
 - Demo explorer: fault type (three-phase or SLG) and "after clearing" (network
@@ -68,13 +68,33 @@ Work in progress for 0.5.0 (not released yet).
   ride-through voltage. Trajectories of an SLG fault add a per-phase voltage
   panel at the IBR buses.
 - Report: settings line and a fault-type column.
+- Equal-area view: move the cursor over the chart (or touch it) to read the
+  equivalent rotor angle, time, Pe, Pm, Pm − Pe and the accelerating and
+  decelerating areas accumulated so far, with markers on both curves.
 
 ### Changed
+- Default recall target raised from 0.95 to 0.99 (`train --recall`). On the
+  exhaustive explorer grid, scored by models that never saw each fault bus, 0.95
+  caught 89.7% of RISKY cases while simulating 40%; 0.99 caught 98.1% while
+  simulating 62%. `--recall 0.95` keeps the earlier behavior.
+- `screen --borderline` now defaults to 0 (was 0.15). With the lower 0.99
+  threshold, a fixed 0.15 band would send nearly every scenario to simulation;
+  the recall target now sets the safety margin.
+- `ibr-faultscreen example` runs six scenarios (adds one SLG fault).
+- Results from 0.5.0 (20,000-scenario dataset, 258,048-run explorer) replace the
+  0.4.0 numbers in the README, the demo and the Colab notebook.
 - Bad input values (for example a tripped branch that does not connect to the
   faulted bus, or duplicate scenario ids) now end with a one-line
   `error: ...` message and exit code 2 instead of a Python traceback.
 
 ### Fixed
+- Equal-area view: when the electrical power just after clearing is still below
+  the mechanical power, the machines keep gaining energy until the two meet. That
+  piece is now part of the accelerating area (the textbook construction) instead
+  of being netted out of the decelerating area, and a point is inserted exactly
+  where Pe crosses Pm. The shading no longer shows a blue sliver above a curve
+  that is still below Pm. The energy balance (accelerating minus decelerating) is
+  unchanged.
 - Printing the dashboard or report: bars and colors print without the
   browser's "Background graphics" option; light colors in print also in dark
   mode; views with no data no longer print as empty pages; the first view

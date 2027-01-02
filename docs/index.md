@@ -4,9 +4,10 @@ Fault-scenario screening for grids with inverter-based resources (solar, wind, b
 
 ![Network map: the share of RISKY faults grows as IBRs replace synchronous machines](images/network-map.gif)
 
-- **[Build your own grid](demo/#explore)**: pick IBRs, fault bus and clearing time; all 37,120
-  combinations simulated in advance. Then try the **[quiz](demo/#quiz)**.
-- **[Interactive dashboard](demo/)**: 5,000 simulated faults on the IEEE 39-bus system
+- **[Build your own grid](demo/#explore)**: pick IBRs, fault type (three-phase or
+  single-line-to-ground), fault bus, clearing time and line trip; all 258,048 combinations
+  simulated in advance. Then try the **[quiz](demo/#quiz)**.
+- **[Interactive dashboard](demo/)**: 20,000 simulated faults on the IEEE 39-bus system
   (generic IBR models, illustrative limits). Filter, zoom the map, look up any bus or scenario,
   see ride-through exposure by band, replay the trajectories with the equal-area view. The
   **[printable report](demo/report/)** has the same results as one document.

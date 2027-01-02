@@ -75,12 +75,13 @@ def _solver_reason(bus, rates, hard_rate):
 
 
 def screen(candidates: list[Scenario], bundle: ModelBundle, settings: CriteriaSettings,
-           borderline: float = 0.15, max_verify: int | None = None, progress=None,
+           borderline: float = 0.0, max_verify: int | None = None, progress=None,
            solver_hard_rate: float | None = None):
     """Rank `candidates` and verify by simulation. Returns rows, riskiest first.
 
     borderline: predicted-OK scenarios with P(RISKY) within this distance of the
-        threshold are also simulated.
+        threshold are also simulated (default 0: the model's recall target
+        already sets the safety margin).
     max_verify: simulation budget (None = no limit).
     solver_hard_rate: fault buses with at least this share of unknown outcomes in
         the training dataset are always simulated (default: the bundle's value).

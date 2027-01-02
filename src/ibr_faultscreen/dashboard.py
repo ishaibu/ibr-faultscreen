@@ -260,8 +260,8 @@ def _traj_js():
          "      eacView = renderEac(d, er, sw, sw < 520);\n"
          "      if (!er.firstChild) er.innerHTML = '<p class=\"muted\">No equal-area view for this scenario.</p>'; }\n"
          "    else eacView = renderEac(d, root, w, small);\n"),
-        ("var m = {l: small ? 40 : 50, r: 10, t: 10, b: 30}, Hh = small ? 200 : 240;",
-         "var m = {l: small ? 40 : 50, r: 10, t: 10, b: 30}, Hh = small ? 230 : (root.id === 'eacroot' ? 330 : 240);"),
+        ("var m = {l: small ? 40 : 50, r: 14, t: 10, b: 36}, Hh = small ? 200 : 240;",
+         "var m = {l: small ? 40 : 50, r: 14, t: 10, b: 36}, Hh = small ? 236 : (root.id === 'eacroot' ? 336 : 246);"),
         ("    $('#trhead').innerHTML = head;\n",
          "    $('#trhead').innerHTML = head; var eh = document.getElementById('eachead'); if (eh) eh.innerHTML = head;\n"),
         ("    if (!d.panels) { $('#trpanels').innerHTML = ",
@@ -679,7 +679,8 @@ pre.md{white-space:pre-wrap;background:var(--card);padding:12px 14px;border-radi
 @media (min-width:1500px){#trpanels{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:24px}}
 #eacroot .eacp{margin-top:6px;padding-top:0;border-top:0}#eacroot .eactxt{background:#f6f7f7;border-radius:10px;padding:12px 14px;line-height:1.6}
 @media (min-width:1100px){#eacroot .eacp{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);column-gap:28px;align-items:start}
- #eacroot .plegend{grid-column:1/-1}#eacroot .eactxt{margin-top:0;font-size:13.5px}}
+ #eacroot .plegend{grid-column:1/-1}#eacroot .eacp svg{grid-column:1;grid-row:2}#eacroot .eacread{grid-column:1;grid-row:3}
+ #eacroot .eactxt{grid-column:2;grid-row:2/span 2;margin-top:0;font-size:13.5px}}
 #trfoot ul{margin:12px 0 0;padding-left:18px;font-size:12.5px;color:#55544f}#trfoot li{margin:3px 0}
 .paper .btn{background:#0a9396;border-color:#0a9396;color:#fff}.paper .btn.ghost{background:#fff;color:#077a7d;border-color:#bfe0e1}
 :root[data-theme=dark] .paper{border-color:#344054}
@@ -1340,13 +1341,13 @@ function modelView() {
     h += '<div class="card"><h3>This screening run</h3><div class="minikpis"><div><span>Scenarios</span><b>' + fmtN(n) + '</b></div><div><span>Simulated</span><b>' + fmtN(sim) + ' (' + pct(sim, n) + ')</b></div>' +
       '<div><span>Predicted OK</span><b>' + fmtN(FI.filter(function (i) { return R[i][CLS] === 'P'; }).length) + '</b></div>' +
       '<div><span>Not yet verified</span><b class="' + (unv ? 'warn' : '') + '">' + unv + '</b></div></div>' +
-      '<p class="note">Every RISKY verdict comes from a simulation. Predicted-RISKY, borderline and solver-hard scenarios are simulated; "not yet verified" appears only when a simulation budget ran out.</p></div>';
+      '<p class="note">Every RISKY verdict comes from a simulation. Predicted-RISKY and solver-hard scenarios (and borderline ones, if chosen) are simulated; "not yet verified" appears only when a simulation budget ran out.</p></div>';
   }
   if (D.model && D.model.models) {
     var ms = D.model.models, names = Object.keys(ms);
     h += '<div class="card"><h3>Tested on fault buses it never saw</h3><p class="note">The machine-learning (ML) screening model ranks scenarios so the riskiest are simulated first; it never decides a verdict. ' +
       'Each model below is trained without the tested fault buses (grouped by bus) and set to catch ' +
-      Math.round(100 * (D.model.target || 0.95)) + '% of RISKY scenarios.</p><div class="tscroll"><table class="tbl"><thead><tr><th>Model</th><th class="num">Recall</th><th class="num">Precision</th><th class="num">AUC</th><th class="num">AP</th><th class="num">Share simulated</th></tr></thead><tbody>' +
+      Math.round(100 * (D.model.target || 0.99)) + '% of RISKY scenarios.</p><div class="tscroll"><table class="tbl"><thead><tr><th>Model</th><th class="num">Recall</th><th class="num">Precision</th><th class="num">AUC</th><th class="num">AP</th><th class="num">Share simulated</th></tr></thead><tbody>' +
       names.map(function (k) { var m = ms[k]; return '<tr><td><b>' + esc(MNAME[k] || k) + '</b></td><td class="num">' + f2(m.recall) + '</td><td class="num">' + f2(m.precision) + '</td><td class="num">' + f3(m.auc) + '</td><td class="num">' + f3(m.ap) + '</td><td class="num">' + (m.flagged_share === null || m.flagged_share === undefined ? '' : Math.round(m.flagged_share * 100) + '%') + '</td></tr>'; }).join('') +
       '</tbody></table></div>' +
       '<ul class="defs"><li><b>Rule</b>: a fixed two-threshold rule (clearing time, lowest IBR SCR); the baseline an ML model must beat. <b>Logistic regression</b> and <b>GBM</b> (gradient-boosting machine: many small decision trees, each correcting the last) are the ML models.</li>' +

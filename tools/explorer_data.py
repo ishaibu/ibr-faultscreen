@@ -10,7 +10,7 @@ window.EXPLORER_DATA for the demo page.
 For every explorer scenario it stores the simulated verdict, the failure modes,
 a short plain-English reason, and the screen view: the score from a model
 trained on the dataset WITHOUT that scenario's fault bus (leave one fault bus
-out), its threshold for 95% recall (chosen on the training buses only), and
+out), its threshold for the default recall target, 99% (chosen on the training buses only), and
 whether `screen` would send it to simulation (score at or above the threshold,
 or a solver-hard fault bus). Note: the solver-hard bus list (buses where at least
 20% of the dataset's scenarios had an unknown outcome) is computed from the

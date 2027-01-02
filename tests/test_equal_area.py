@@ -86,3 +86,36 @@ def test_not_applicable_cases_say_why():
 
 def test_short_names():
     assert short_names(["GENROU_7", "GENCLS_1", "my_gen"]) == ["G7", "G1", "my_gen"]
+
+
+def test_crossing_points_are_inserted_exactly():
+    from ibr_faultscreen.equal_area import _with_crossings
+    t = np.array([0.0, 1.0, 2.0])
+    d = np.array([0.0, 1.0, 2.0])
+    pm = np.array([1.0, 1.0, 1.0])
+    pe = np.array([0.0, 0.5, 2.0])       # Pe crosses Pm between the 2nd and 3rd sample
+    T, D, PM, PE = _with_crossings(t, d, pm, pe)
+    assert len(T) == 4
+    assert D[2] == pytest.approx(1 + 0.5 / 1.5) and PE[2] == PM[2] == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("gens,bus,clear", [((), 16, 0.10), ((8, 9), 16, 0.15), ((2, 6), 26, 0.10)])
+def test_areas_split_where_pe_reaches_pm(gens, bus, clear):
+    """The accelerating area runs to the first point after clearing where Pe >= Pm
+    (textbook equal-area construction); the decelerating area starts there. Their
+    difference is the kinetic energy gained over the window, whatever the split."""
+    from ibr_faultscreen.scenario import IBRSpec
+    r = simulate(Scenario("x", ibrs=tuple(IBRSpec(g) for g in gens),
+                          fault=FaultSpec(bus, clear_time=clear), t_end=3.0))
+    ea = equal_area(r if r.status != "sim_fail" else r.solved_diagnostic())
+    if not ea.applicable:
+        pytest.skip(ea.reason)
+    kc, kx = ea.k_clear, ea.k_cross
+    assert kx >= kc
+    assert np.all(ea.pe[kc + 1:kx] < ea.pm[kc + 1:kx] + 1e-9)        # still gaining energy
+    d = np.radians(ea.delta_deg)
+    total = float(np.trapezoid(ea.pm - ea.pe, d) if hasattr(np, "trapezoid") else np.trapz(ea.pm - ea.pe, d))
+    assert ea.accelerating - ea.decelerating == pytest.approx(total, abs=1e-9)
+    assert ea.accelerating > 0
+    if ea.decelerating > 0:
+        assert ea.pe[kx] >= ea.pm[kx] - 1e-9

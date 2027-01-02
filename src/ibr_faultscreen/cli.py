@@ -603,7 +603,8 @@ def build_parser():
     s.add_argument("--compare", action="store_true",
                    help="also compare every model over repeated runs (writes comparison.md)")
     s.add_argument("--repeats", type=int, default=5, help="repeats for --compare")
-    s.add_argument("--recall", type=float, default=0.95, help="recall target on RISKY")
+    s.add_argument("--recall", type=float, default=0.99,
+                   help="recall target on RISKY (default 0.99; 0.95 simulates less but misses more)")
     s.add_argument("--include-unknown", action="store_true",
                    help="also train on unresolved failures (labeled RISKY)")
     s.add_argument("--out", default="model_output")
@@ -615,7 +616,9 @@ def build_parser():
     s.add_argument("--n", type=int, default=100)
     s.add_argument("--seed", type=int, default=99)
     s.add_argument("--case", default="ieee39")
-    s.add_argument("--borderline", type=float, default=0.15)
+    s.add_argument("--borderline", type=float, default=0.0,
+                   help="also simulate predicted-OK scenarios whose P(RISKY) is within this "
+                        "distance of the threshold (default 0: the recall target sets the margin)")
     s.add_argument("--max-verify", type=int, help="simulation budget")
     s.add_argument("--solver-hard-rate", type=float,
                    help="always simulate fault buses with at least this share of unknown "

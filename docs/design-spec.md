@@ -361,8 +361,16 @@ before using them in a paper]**:
   P_m = M·(ΣP_m,C/M_C − ΣP_m,N/M_N), and the same for P_e. Torques stand in for
   powers (speed near 1 pu), system base.
 - First swing: from the fault until the equivalent angle stops increasing
-  (stable) or the run ends (unstable). Accelerating area = ∫(P_m − P_e)dδ while
-  the fault is on; decelerating area = −∫(P_m − P_e)dδ after clearing.
+  (stable) or the run ends (unstable). Accelerating area = ∫(P_m − P_e)dδ from
+  the fault until P_e first reaches P_m after clearing (often at the clearing
+  instant; when the post-fault P_e starts below P_m the machines keep gaining
+  energy until the crossing, as in the textbook construction); decelerating
+  area = −∫(P_m − P_e)dδ from that crossing to the end of the first swing. A
+  point is inserted exactly where P_e crosses P_m (linear interpolation between
+  samples), so the split is exact for the trapezoid rule. (Until 0.4 the
+  accelerating area stopped at the clearing instant and the post-clearing piece
+  was netted out of the decelerating area; the difference of the two areas, the
+  energy balance, is the same either way.)
 - In a stable first swing the two areas are equal by energy conservation, so the
   view explains stability; it is not a separate test of it. No stability margin
   is extrapolated: the view shows only what was simulated.
@@ -380,8 +388,9 @@ before using them in a paper]**:
   power leave the equivalent, and the IBR's current during and after the fault
   shapes the machines' electrical power. **[Fact]** Example, bolted-like fault
   (x = 0.001 pu) at bus 16 cleared in 0.20 s: no IBRs, accelerating area
-  6.42 pu·rad, swing stops at 108°; IBRs on generators 8 and 9, 7.28 pu·rad and
-  115° (worse); IBRs on generators 3 and 7, 4.20 pu·rad and 81° (better).
+  6.53 pu·rad, swing stops at 108°; IBRs on generators 8 and 9, 7.35 pu·rad and
+  115° (worse); IBRs on generators 3 and 7, 4.20 pu·rad and 81° (better)
+  (v0.5.0 definition; 6.42 and 7.28 pu·rad with the earlier one).
 
 ## 10. Dataset
 
@@ -408,6 +417,17 @@ before using them in a paper]**:
   (unresolved), 9 timeouts. Where a dataset scenario nearly matches an explorer
   one (load within 1%, clearing time within 0.15 cycle; 45 cases) the labels
   agree in 44; the other is on a boundary.
+- **Dataset (v0.5.0):** 20,000 scenarios, seed 2026, load 0.70–1.10 × base,
+  clearing 2–30 cycles, half three-phase and half SLG, two thirds cleared by
+  opening a branch; 204.7 minutes on the author's laptop. Outcomes: 11,951 OK,
+  4,297 RISKY, 2,023 RISKY (stopped on the angle limit), 1,087 RISKY (confirmed),
+  624 RISKY (unresolved), 18 timeouts. SHA-256 `04c02204…5d77ab`.
+- **Explorer dataset (v0.5.0):** the 256 IBR sets × fault buses 1–29 × both fault
+  types × clearing times 2, 3, 5, 6, 9, 12, 18, 24, 30 cycles, base load, each with
+  the network restored and, at the 27 buses that have one, with the heaviest
+  branch at the bus opened: 258,048 scenarios, 4,297 minutes on the author's
+  laptop. Outcomes: 179,370 OK, 34,989 RISKY, 18,752 RISKY (stopped on the angle
+  limit), 12,631 RISKY (confirmed), 11,863 RISKY (unresolved), 443 timeouts.
 - **Features (pre-fault only):** see `features.FEATURES`. SCR uses a
   short-circuit model built from the case (machines behind X'd, IBRs not
   contributing); it should be cross-checked against `scr-screen` **[To verify]**.
@@ -445,11 +465,15 @@ before using them in a paper]**:
    more. Recall, precision, AUC, average precision (AP), Brier score,
    calibration bins.
 4. **Threshold:** largest threshold giving the target recall on RISKY in
-   out-of-fold predictions. **[Assumption: 0.95]**
+   out-of-fold predictions. **[Assumption: 0.99]** (0.95 until version 0.4; raised in
+   0.5 because 0.95 caught only 90% of RISKY cases on the exhaustive explorer
+   grid, against 98% at 0.99)
 5. **Model check:** recall within 0.05 of the target, and better than the rule
    on BOTH AUC and AP (threshold-free, so a pass is not the luck of one cut-off).
-6. **Screen-then-verify:** every predicted-RISKY and borderline scenario is
-   simulated, and every scenario at a solver-hard or unseen fault bus (§4); a
+6. **Screen-then-verify:** every predicted-RISKY scenario is simulated (and
+   any within `--borderline` of the threshold; off by default since 0.5, because
+   the 0.99 threshold is already low and a fixed 0.15 band would send nearly
+   every scenario to simulation), and every scenario at a solver-hard or unseen fault bus (§4); a
    budget shortfall shows "predicted RISKY, not yet verified". The model card
    reports the study effort (share simulated) at recall 0.90, 0.95 and 0.99 and
    how many unknown-outcome scenarios the model alone would have sent to
@@ -501,7 +525,7 @@ ibr-faultscreen simulate SCENARIOS.yaml [--criteria FILE] [--open]
 ibr-faultscreen cct --bus 16 [--ibr 2 6] [--x 0.001] [--out cct.csv] [--no-equal-area]
 ibr-faultscreen dataset --n 5000 [--workers 7] [--seed 2026]
 ibr-faultscreen dataset --scenarios LIST.csv [--workers 7]
-ibr-faultscreen train dataset.csv [--recall 0.95]
+ibr-faultscreen train dataset.csv [--recall 0.99]
 ibr-faultscreen screen --model model.joblib [--n 200 | --scenarios FILE] [--open]
 ibr-faultscreen report results.csv [--open]
 ```

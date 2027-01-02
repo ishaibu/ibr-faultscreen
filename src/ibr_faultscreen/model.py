@@ -76,7 +76,7 @@ ALL_MODEL_NAMES = MODEL_NAMES + CANDIDATE_NAMES
 #: Failure-mode flag columns used by the per-mode model.
 MODE_FLAGS = ("flag_angle_unstable", "flag_voltage_recovery_fail",
               "flag_ride_through_exposure", "flag_frequency_violation")
-DEFAULT_RECALL_TARGET = 0.95       # assumption; set by the author (design spec §11)
+DEFAULT_RECALL_TARGET = 0.99       # assumption; set by the author (design spec §11)
 EFFORT_TARGETS = (0.90, 0.95, 0.99)  # recall levels shown in the study-effort table
 #: A fault bus where at least this share of the dataset's scenarios ended
 #: "unresolved" is solver-hard: the screen always verifies scenarios there.

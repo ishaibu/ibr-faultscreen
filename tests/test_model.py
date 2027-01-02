@@ -111,3 +111,15 @@ def test_old_dataset_uses_old_feature_set():
     df = synthetic(n=50)
     assert features_for(df) == FEATURES
     assert features_for(df.drop(columns=["z0_th_pu"])) == FEATURES_V04
+
+
+def test_default_recall_target_is_099():
+    # 0.95 caught only 89.7% of RISKY cases on the exhaustive explorer grid; 0.99 caught 98.1%.
+    import inspect
+    from ibr_faultscreen import model, screen
+    from ibr_faultscreen.cli import build_parser
+    assert model.DEFAULT_RECALL_TARGET == 0.99
+    assert inspect.signature(screen.screen).parameters["borderline"].default == 0.0
+    p = build_parser()
+    assert p.parse_args(["train", "d.csv"]).recall == 0.99
+    assert p.parse_args(["screen", "--model", "m.joblib"]).borderline == 0.0
